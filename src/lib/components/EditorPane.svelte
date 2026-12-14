@@ -1,0 +1,213 @@
+<script lang="ts">
+  // Main editor column (breadcrumbs + CodeMirror), optional split pane, and the status bar.
+  import { onMount } from "svelte";
+  import { EditorView } from "@codemirror/view";
+  import { ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
+  import { app } from "$lib/app.svelte";
+  import { displayName, fileKind, crumbParts, clipboardContents } from "$lib/api";
+  import { editorMenu, placeCursorForMenu } from "$lib/menus";
+  import SplitPane from "./SplitPane.svelte";
+
+  let host: HTMLDivElement;
+
+  onMount(() => {
+    const view = new EditorView({ parent: host });
+    app.attachView(view);
+    return () => view.destroy();
+  });
+
+  async function onContextMenu(e: MouseEvent) {
+    const view = app.view;
+    if (!view || !app.active) return;
+    e.preventDefault();
+    placeCursorForMenu(view, e);
+    // Read before building, so Paste shows greyed out when there is nothing to paste.
+    const clipboard = await clipboardContents();
+    app.ctx = { x: e.clientX, y: e.clientY, items: editorMenu(view, e, clipboard) };
+  }
+
+  let crumbs = $derived(app.active ? crumbParts(app.active) : []);
+  let saveLabel = $derived(
+    app.saveStatus === "saving" ? "Saving…" : app.saveStatus === "error" ? "Not saved" : "Saved",
+  );
+</script>
+
+<section class="pane">
+  <div class="panes">
+    <div class="main">
+      {#if app.active}
+        <div class="crumbs">
+          <button class="icon-btn" aria-label="Back" disabled={!app.canBack} onclick={() => app.goBack()}>
+            <ArrowLeft size={16} strokeWidth={1.75} />
+          </button>
+          <button class="icon-btn" aria-label="Forward" disabled={!app.canFwd} onclick={() => app.goForward()}>
+            <ArrowRight size={16} strokeWidth={1.75} />
+          </button>
+          <nav class="path" aria-label="Note location">
+            {#each crumbs as part}
+              <span>{part}</span><span class="slash">/</span>
+            {/each}
+            <span class="current">{displayName(app.active)}</span>
+          </nav>
+        </div>
+      {/if}
+
+      <div class="host" class:hidden={!app.active} bind:this={host} oncontextmenu={onContextMenu} role="presentation"></div>
+
+      {#if !app.active}
+        <div class="empty">
+          <button class="new-note" onclick={() => app.newNote()}>
+            <SquarePen size={16} strokeWidth={1.75} />
+            <span>New note</span>
+            <kbd>Ctrl + N</kbd>
+          </button>
+        </div>
+      {/if}
+    </div>
+
+    {#if app.splitPath}
+      <SplitPane path={app.splitPath} />
+    {/if}
+  </div>
+
+  <footer class="status">
+    {#if app.active}
+      <span class="progress" title="Lines marked done with strikethrough">
+        <CircleCheck size={13} strokeWidth={1.75} />
+        {app.done.done} of {app.done.total} done
+      </span>
+      <span>{fileKind(app.active)}</span>
+      <span class="push">Ln {app.cursor.line}, Col {app.cursor.col}</span>
+      <span class:err={app.saveStatus === "error"}>{saveLabel}</span>
+    {/if}
+  </footer>
+</section>
+
+<style>
+  .pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg-editor);
+  }
+  .panes {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .main {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .crumbs {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-1);
+    height: var(--strip-h);
+    padding: 0 var(--gap-2);
+    flex: none;
+  }
+  .crumbs .icon-btn:disabled {
+    color: var(--text-3);
+    opacity: 0.5;
+    background: none;
+  }
+  .path {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-left: var(--gap-2);
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .slash {
+    color: var(--text-3);
+  }
+  .current {
+    color: var(--text-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .host {
+    flex: 1;
+    min-height: 0;
+  }
+  .host.hidden {
+    display: none;
+  }
+
+  .empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-1);
+  }
+  /* Pill button for the empty state: 38px tall, 1px border,
+     16px icon, 8px gaps, and a 22px shortcut chip with 8px around it. */
+  .new-note {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-2);
+    height: 38px;
+    /* 7px + 1px border = the same 8px around the chip as above and below it. */
+    padding: 0 7px 0 var(--gap-3);
+    font-size: var(--fs-ui);
+    color: var(--text-1);
+    border: 1px solid var(--border-strong);
+    border-radius: 19px;
+    transition: background var(--dur);
+  }
+  .new-note:hover {
+    background: var(--hover);
+  }
+  .new-note:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .new-note :global(svg) {
+    color: var(--text-2);
+  }
+  .new-note kbd {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 6px;
+    font: inherit;
+    color: var(--text-1);
+    background: var(--chip);
+    border-radius: 11px;
+  }
+
+  .status {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-4);
+    height: var(--status-h);
+    padding: 0 var(--gap-4);
+    flex: none;
+    font-size: var(--fs-small);
+    color: var(--text-3);
+    border-top: 1px solid var(--border);
+  }
+  .progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .push {
+    margin-left: auto;
+  }
+  .err {
+    color: var(--danger);
+  }
+</style>

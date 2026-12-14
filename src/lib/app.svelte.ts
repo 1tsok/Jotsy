@@ -1,0 +1,1192 @@
+// Global app state (Svelte 5 runes). One instance per window, imported by components.
+
+import { tick } from "svelte";
+import { EditorState, type Transaction } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import {
+  api,
+  parentDir,
+  displayName,
+  baseName,
+  isExternal,
+  isTauri,
+  copyText,
+  type Entry,
+  type SearchHit,
+} from "./api";
+import { createState, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
+import { progress } from "./notes";
+import { syncFocus, setCalloutMenu } from "./livemarks";
+import { loadAttachments } from "./attachments";
+import { setLanguagePicker } from "./codelang";
+import type { ContextMenuState, PickOption } from "./menu";
+import { calloutTypeMenu } from "./menus";
+
+export type Theme = "system" | "light" | "dark";
+export type SaveStatus = "saved" | "saving" | "error";
+
+const SAVE_DELAY_MS = 500;
+
+export const SIDEBAR_DEFAULT = 240;
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 480;
+export const SPLIT_DEFAULT = 0.5;
+
+const clampSidebar = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)));
+const clampSplit = (r: number) => Math.min(0.8, Math.max(0.2, r));
+
+/** A loaded note. `ref.path` is updated in place on rename so editor hooks stay correct. */
+interface Doc {
+  state: EditorState;
+  ref: { path: string };
+}
+
+type Modal =
+  | { kind: "confirm"; title: string; body: string; confirmLabel: string; danger: boolean; resolve: (ok: boolean) => void }
+  | { kind: "pick"; title: string; placeholder: string; options: PickOption[]; resolve: (value: string | null) => void }
+  | { kind: "shots"; resolve: (range: ShotRange | null) => void }
+  | { kind: "link"; text: string; url: string; resolve: (link: LinkEdit | null) => void };
+
+/** The fields of the Edit link dialog. */
+export type LinkEdit = { text: string; url: string };
+
+/** What the main window had open, restored on the next start. */
+interface Session {
+  tabs: string[];
+  active: string | null;
+  splitTabs: string[];
+  splitPath: string | null;
+  expanded: Record<string, boolean>;
+  sidebarOpen: boolean;
+  /** Cursor position per open note. */
+  cursors: Record<string, number>;
+}
+
+const SESSION_KEY = "jotsy.session";
+
+class AppStore {
+  // Vault
+  tree = $state<Entry[]>([]);
+  expanded = $state<Record<string, boolean>>({});
+  selectedPath = $state<string | null>(null);
+  /** Extra rows picked with Shift+click; empty means just `selectedPath`. */
+  multiSelected = $state<string[]>([]);
+  /** A sidebar drag in progress: what is dragged, where the pointer is, and the folder it would land in. */
+  drag = $state<{ paths: string[]; x: number; y: number; target: string | null } | null>(null);
+  private expandTimer: ReturnType<typeof setTimeout> | undefined;
+  renamingPath = $state<string | null>(null);
+  sortAsc = $state(true);
+  autoReveal = $state(localStorage.getItem("jotsy.autoReveal") !== "false");
+  error = $state<string | null>(null);
+
+  // Sidebar
+  sidebarOpen = $state(true);
+  sidebarWidth = $state(clampSidebar(Number(localStorage.getItem("jotsy.sidebarWidth")) || SIDEBAR_DEFAULT));
+  /** Share of the editor area taken by the right-hand split pane. */
+  splitRatio = $state(clampSplit(Number(localStorage.getItem("jotsy.splitRatio")) || SPLIT_DEFAULT));
+  sidebarMode = $state<"files" | "search">("files");
+  searchQuery = $state("");
+  searchHits = $state<SearchHit[]>([]);
+
+  // Tabs and history
+  tabs = $state<string[]>([]);
+  active = $state<string | null>(null);
+  private back: string[] = [];
+  private fwd: string[] = [];
+  canBack = $state(false);
+  canFwd = $state(false);
+
+  // Split pane ("Open to the right"): its own tabs; the pane closes with its last tab.
+  splitTabs = $state<string[]>([]);
+  /** The split pane's active tab; null when the pane is closed. */
+  splitPath = $state<string | null>(null);
+  splitView: EditorView | null = null;
+  /** Width of the split pane in px, so the top strip can line its tab group up with it. */
+  splitWidth = $state(0);
+  /** Editor state (cursor, undo) of split tabs that aren't shown right now. */
+  private splitStates = new Map<string, EditorState>();
+
+  // Editor status
+  saveStatus = $state<SaveStatus>("saved");
+  cursor = $state({ line: 1, col: 1 });
+  done = $state({ done: 0, total: 0 });
+
+  // Overlays
+  menuOpen = $state(false);
+  settingsOpen = $state(false);
+  shortcutsOpen = $state(false);
+  ctx = $state<ContextMenuState | null>(null);
+  modal = $state<Modal | null>(null);
+  theme = $state<Theme>((localStorage.getItem("jotsy.theme") as Theme) || "system");
+
+  // Not reactive: editor documents and pending saves live outside Svelte.
+  private docs = new Map<string, Doc>();
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Writes in flight per note; a note being written isn't reloaded from disk. */
+  private writing = new Map<string, number>();
+  /** Notes whose last save failed: their edits are still only in memory, and flush retries them. */
+  private failed = new Set<string>();
+  view: EditorView | null = null;
+  /** False in a note window ("Open in new window"): only the main window keeps the session. */
+  private keepsSession = false;
+  private sessionTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // ---------- Startup ----------
+
+  async init() {
+    this.applyTheme();
+    setLanguagePicker((options) => this.pick({ title: "Code language", placeholder: "Search languages", options }));
+    setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
+    window.addEventListener("focus", () => this.reloadFromDisk());
+    // Image links need the attachments folder before the first note renders.
+    await loadAttachments().catch((e) => this.fail(e));
+    await this.refreshTree();
+
+    // A note window opened with "Open in new window" shows just that note.
+    const note = new URLSearchParams(location.search).get("note");
+    if (note) {
+      this.sidebarOpen = false;
+      await this.open(note);
+      return;
+    }
+    await this.restoreSession();
+    this.keepsSession = true;
+    // Any change to what's open is written a moment later.
+    $effect.root(() => {
+      $effect(() => {
+        void [this.tabs, this.active, this.splitTabs, this.splitPath, this.sidebarOpen, JSON.stringify(this.expanded)];
+        this.saveSessionSoon();
+      });
+    });
+  }
+
+  // ---------- Session ----------
+
+  private cursorOf(path: string): number {
+    const st =
+      path === this.active && this.view
+        ? this.view.state
+        : path === this.splitPath && this.splitView
+          ? this.splitView.state
+          : (this.splitStates.get(path) ?? this.docs.get(path)?.state);
+    return st?.selection.main.head ?? 0;
+  }
+
+  /** Writes what's open now; called shortly after changes and when the window closes. */
+  saveSession() {
+    if (!this.keepsSession) return;
+    clearTimeout(this.sessionTimer);
+    const open = [...new Set([...this.tabs, ...this.splitTabs])];
+    const session: Session = {
+      tabs: this.tabs,
+      active: this.active,
+      splitTabs: this.splitTabs,
+      splitPath: this.splitPath,
+      expanded: this.expanded,
+      sidebarOpen: this.sidebarOpen,
+      cursors: Object.fromEntries(open.map((p) => [p, this.cursorOf(p)])),
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  }
+
+  private saveSessionSoon() {
+    if (!this.keepsSession) return;
+    clearTimeout(this.sessionTimer);
+    this.sessionTimer = setTimeout(() => this.saveSession(), 500);
+  }
+
+  /** Reopens the last session's tabs, split pane, folders and cursors. Notes gone since are skipped. */
+  private async restoreSession() {
+    let s: Partial<Session>;
+    try {
+      s = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "{}");
+    } catch {
+      return;
+    }
+    if (s.expanded) this.expanded = s.expanded;
+    if (typeof s.sidebarOpen === "boolean") this.sidebarOpen = s.sidebarOpen;
+    const cursors = s.cursors ?? {};
+    const load = async (path: string) => {
+      if (this.docs.has(path)) return true;
+      try {
+        const doc = this.loadDoc(path, await api.readNote(path));
+        const at = Math.min(Math.max(cursors[path] ?? 0, 0), doc.state.doc.length);
+        doc.state = doc.state.update({ selection: { anchor: at } }).state;
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const tabs: string[] = [];
+    for (const p of s.tabs ?? []) if (await load(p)) tabs.push(p);
+    const splitTabs: string[] = [];
+    for (const p of s.splitTabs ?? []) if (await load(p)) splitTabs.push(p);
+    this.tabs = tabs;
+    if (splitTabs.length) {
+      this.splitTabs = splitTabs;
+      this.splitPath = s.splitPath && splitTabs.includes(s.splitPath) ? s.splitPath : splitTabs[0];
+    }
+    const active = s.active && tabs.includes(s.active) ? s.active : tabs[0];
+    if (active) this.activate(active);
+  }
+
+  async refreshTree() {
+    try {
+      this.tree = await api.listTree();
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  // ---------- Tree helpers ----------
+
+  find(path: string, list: Entry[] = this.tree): Entry | null {
+    for (const e of list) {
+      if (e.path === path) return e;
+      if (e.is_dir) {
+        const hit = this.find(path, e.children);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  private allEntries(list: Entry[] = this.tree, out: Entry[] = []): Entry[] {
+    for (const e of list) {
+      out.push(e);
+      if (e.is_dir) this.allEntries(e.children, out);
+    }
+    return out;
+  }
+
+  /** Folder that new notes and folders go into: the selected folder, the selected note's, or the root. */
+  targetDir(): string {
+    const sel = this.selectedPath;
+    if (!sel) return "";
+    const entry = this.find(sel);
+    return entry?.is_dir ? entry.path : parentDir(sel);
+  }
+
+  private revealParents(path: string) {
+    if (isExternal(path)) return;
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) this.expanded[parts.slice(0, i).join("/")] = true;
+  }
+
+  /** Expands the active note's folders and scrolls its row into view. */
+  revealActive() {
+    const path = this.active;
+    if (!path || isExternal(path)) return;
+    this.revealParents(path);
+    requestAnimationFrame(() =>
+      document.querySelector(`[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" }),
+    );
+  }
+
+  /** Moves keyboard focus to the files tree: the selected row, else the open note's, else the first. */
+  focusTree() {
+    this.sidebarOpen = true;
+    this.sidebarMode = "files";
+    const path = this.selectedPath ?? (this.active && !isExternal(this.active) ? this.active : null);
+    if (path) this.revealParents(path);
+    // Right after the tree re-renders, so keys pressed next already reach the row.
+    void tick().then(() => {
+      const row =
+        (path && document.querySelector<HTMLElement>(`.sidebar .row[data-path="${CSS.escape(path)}"]`)) ||
+        document.querySelector<HTMLElement>(".sidebar .row[data-path]");
+      row?.focus();
+      row?.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  /** Back to the note being edited. */
+  focusEditor() {
+    this.view?.focus();
+  }
+
+  toggleAutoReveal() {
+    this.autoReveal = !this.autoReveal;
+    localStorage.setItem("jotsy.autoReveal", String(this.autoReveal));
+    if (this.autoReveal) this.revealActive();
+  }
+
+  setSidebarWidth(w: number) {
+    this.sidebarWidth = clampSidebar(w);
+    localStorage.setItem("jotsy.sidebarWidth", String(this.sidebarWidth));
+  }
+
+  setSplitRatio(r: number) {
+    this.splitRatio = clampSplit(r);
+    localStorage.setItem("jotsy.splitRatio", String(this.splitRatio));
+  }
+
+  toggleFolder(path: string) {
+    this.expanded[path] = !this.expanded[path];
+  }
+
+  get anyExpanded() {
+    return Object.values(this.expanded).some(Boolean);
+  }
+
+  collapseAll() {
+    this.expanded = {};
+  }
+
+  expandAll() {
+    const next: Record<string, boolean> = {};
+    for (const e of this.allEntries()) if (e.is_dir) next[e.path] = true;
+    this.expanded = next;
+  }
+
+  // ---------- Create, rename ----------
+
+  /** Creates a note in `dir` (default: the folder of the selection) and starts renaming it. */
+  async newNote(dir?: string, opts: { newTab?: boolean; toRight?: boolean } = {}) {
+    try {
+      const path = await api.createNote(dir ?? this.targetDir());
+      await this.refreshTree();
+      this.revealParents(path);
+      this.selectedPath = path;
+      if (opts.toRight) await this.openToRight(path);
+      else await this.open(path, { newTab: opts.newTab ?? true });
+      this.renamingPath = path;
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async newFolder(dir?: string) {
+    try {
+      const path = await api.createFolder(dir ?? this.targetDir());
+      await this.refreshTree();
+      this.revealParents(path);
+      this.selectedPath = path;
+      this.renamingPath = path;
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async rename(path: string, newName: string) {
+    // Enter renames and closes the field; the field's blur that follows must not rename again.
+    // Escape also closes the field, so its blur doesn't rename either.
+    if (this.renamingPath !== path) return;
+    this.renamingPath = null;
+    const name = newName.trim();
+    if (!name || name === baseName(path) || name === displayName(path)) return;
+    try {
+      await this.flush();
+      const next = await api.renameEntry(path, name);
+      this.remapPaths(path, next);
+      await this.refreshTree();
+      this.selectedPath = next;
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  /** Re-keys tabs, documents, history and folder state after a rename or move. */
+  private remapPaths(from: string, to: string) {
+    const map = (p: string) => (p === from ? to : p.startsWith(from + "/") ? to + p.slice(from.length) : p);
+    for (const [k, doc] of [...this.docs]) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.docs.delete(k);
+        doc.ref.path = nk;
+        this.docs.set(nk, doc);
+      }
+    }
+    for (const [k, t] of [...this.timers]) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.timers.delete(k);
+        this.timers.set(nk, t);
+      }
+    }
+    for (const k of [...this.failed]) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.failed.delete(k);
+        this.failed.add(nk);
+      }
+    }
+    this.tabs = this.tabs.map(map);
+    if (this.active) this.active = map(this.active);
+    this.splitTabs = this.splitTabs.map(map);
+    if (this.splitPath) this.splitPath = map(this.splitPath);
+    for (const [k, st] of [...this.splitStates]) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.splitStates.delete(k);
+        this.splitStates.set(nk, st);
+      }
+    }
+    if (this.selectedPath) this.selectedPath = map(this.selectedPath);
+    this.back = this.back.map(map);
+    this.fwd = this.fwd.map(map);
+    for (const k of Object.keys(this.expanded)) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.expanded[nk] = this.expanded[k];
+        delete this.expanded[k];
+      }
+    }
+  }
+
+  // ---------- File operations (context menu) ----------
+
+  async duplicate(path: string) {
+    try {
+      await this.flush();
+      const copy = await api.copyEntry(path);
+      await this.refreshTree();
+      this.selectedPath = copy;
+      if (!this.find(copy)?.is_dir) await this.open(copy, { newTab: true });
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async moveTo(path: string) {
+    const isDir = !!this.find(path)?.is_dir;
+    const current = parentDir(path);
+    const options: PickOption[] = [{ value: "", label: "Vault root", hint: "/" }];
+    for (const e of this.allEntries()) {
+      if (!e.is_dir || e.path === current) continue;
+      if (isDir && (e.path === path || e.path.startsWith(path + "/"))) continue;
+      options.push({ value: e.path, label: e.name, hint: parentDir(e.path) || "/" });
+    }
+    if (current === "") options.shift();
+    const dest = await this.pick({ title: isDir ? "Move folder to…" : "Move file to…", placeholder: "Type a folder name", options });
+    if (dest === null) return;
+    try {
+      await this.flush();
+      const next = await api.moveEntry(path, dest);
+      this.remapPaths(path, next);
+      await this.refreshTree();
+      this.revealParents(next);
+      this.selectedPath = next;
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  /** Appends this note to another one, then moves the source to the Recycle Bin. */
+  async mergeWith(src: string) {
+    const options: PickOption[] = this.allEntries()
+      .filter((e) => !e.is_dir && e.path !== src)
+      .map((e) => ({ value: e.path, label: displayName(e.path), hint: parentDir(e.path) || "/" }));
+    const target = await this.pick({ title: `Merge "${displayName(src)}" with…`, placeholder: "Type a note name", options });
+    if (target === null) return;
+    const ok = await this.confirm({
+      title: "Merge notes",
+      body: `"${displayName(src)}" will be added to the end of "${displayName(target)}", then moved to the Recycle Bin.`,
+      confirmLabel: "Merge",
+    });
+    if (!ok) return;
+    try {
+      await this.flush();
+      const srcText = this.docText(src) ?? (await api.readNote(src));
+      const targetText = this.docText(target) ?? (await api.readNote(target));
+      const merged = targetText.replace(/\n*$/, "") + "\n\n" + srcText;
+      await api.writeNote(target, merged);
+      this.replaceDoc(target, merged);
+      await this.forget(src);
+      await api.deleteEntry(src);
+      await this.refreshTree();
+      await this.open(target);
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  // ---------- Multi-selection and drag ----------
+
+  isSelected(path: string): boolean {
+    return this.multiSelected.length > 1 ? this.multiSelected.includes(path) : this.selectedPath === path;
+  }
+
+  /** The rows an action applies to: the Shift+click selection if `path` is in it, else just `path`. */
+  selectionFor(path: string): string[] {
+    return this.multiSelected.length > 1 && this.multiSelected.includes(path) ? [...this.multiSelected] : [path];
+  }
+
+  /** Drops paths that sit inside another listed folder; moving the folder moves them too. */
+  private topLevel(paths: string[]): string[] {
+    return paths.filter((p) => !paths.some((q) => q !== p && p.startsWith(q + "/")));
+  }
+
+  /** Whether `paths` can be dropped into folder `dest` ("" is the vault root). */
+  canMoveInto(paths: string[], dest: string): boolean {
+    const list = this.topLevel(paths);
+    if (list.some((p) => dest === p || dest.startsWith(p + "/"))) return false;
+    return list.some((p) => parentDir(p) !== dest);
+  }
+
+  /** Updates the drop target while dragging; hovering a closed folder opens it after a moment. */
+  setDropTarget(target: string | null) {
+    if (!this.drag || this.drag.target === target) return;
+    this.drag.target = target;
+    clearTimeout(this.expandTimer);
+    if (target && !this.expanded[target]) {
+      this.expandTimer = setTimeout(() => {
+        if (this.drag?.target === target) this.expanded[target] = true;
+      }, 700);
+    }
+  }
+
+  endDrag() {
+    clearTimeout(this.expandTimer);
+    this.drag = null;
+  }
+
+  async moveEntries(paths: string[], dest: string) {
+    if (!this.canMoveInto(paths, dest)) return;
+    const list = this.topLevel(paths).filter((p) => parentDir(p) !== dest);
+    try {
+      await this.flush();
+      const moved: string[] = [];
+      for (const p of list) {
+        const next = await api.moveEntry(p, dest);
+        this.remapPaths(p, next);
+        moved.push(next);
+      }
+      await this.refreshTree();
+      if (dest) this.revealParents(dest + "/x");
+      this.selectedPath = moved[moved.length - 1] ?? null;
+      this.multiSelected = moved.length > 1 ? moved : [];
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  /** "Move N items to…" for a Shift+click selection. */
+  async moveManyTo(paths: string[]) {
+    const list = this.topLevel(paths);
+    const options: PickOption[] = [{ value: "", label: "Vault root", hint: "/" }];
+    for (const e of this.allEntries()) {
+      if (e.is_dir && this.canMoveInto(list, e.path)) options.push({ value: e.path, label: e.name, hint: parentDir(e.path) || "/" });
+    }
+    if (!this.canMoveInto(list, "")) options.shift();
+    const dest = await this.pick({ title: `Move ${list.length} items to…`, placeholder: "Type a folder name", options });
+    if (dest !== null) await this.moveEntries(list, dest);
+  }
+
+  async removeMany(paths: string[]) {
+    const list = this.topLevel(paths);
+    if (list.length === 1) return this.remove(list[0]);
+    const ok = await this.confirm({
+      title: `Delete ${list.length} items`,
+      body: `${list.length} items, including everything inside selected folders, will be moved to the Recycle Bin.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      for (const p of list) {
+        await this.forget(p);
+        await api.deleteEntry(p);
+      }
+      this.multiSelected = [];
+      this.selectedPath = null;
+      await this.refreshTree();
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async remove(path: string) {
+    const isDir = !!this.find(path)?.is_dir;
+    const ok = await this.confirm({
+      title: isDir ? "Delete folder" : "Delete note",
+      body: `"${isDir ? baseName(path) : displayName(path)}"${isDir ? " and everything in it" : ""} will be moved to the Recycle Bin.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await this.forget(path);
+      await api.deleteEntry(path);
+      if (this.selectedPath === path) this.selectedPath = null;
+      await this.refreshTree();
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async copyPath(path: string, absolute: boolean) {
+    try {
+      await copyText(absolute ? await api.absolutePath(path) : path.replace(/^ext:/, ""));
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async reveal(path: string) {
+    try {
+      await api.revealInExplorer(path);
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  /** Closes every tab and pane showing `path` or anything inside it, without saving. */
+  private async forget(path: string) {
+    const hit = (p: string) => p === path || p.startsWith(path + "/");
+    for (const p of [...this.tabs]) if (hit(p)) await this.close(p, { save: false });
+    for (const p of [...this.splitTabs]) if (hit(p)) await this.closeSplitTab(p, { save: false });
+    for (const p of [...this.timers.keys()]) if (hit(p)) {
+      clearTimeout(this.timers.get(p));
+      this.timers.delete(p);
+    }
+    for (const p of [...this.failed]) if (hit(p)) this.failed.delete(p);
+    for (const p of [...this.docs.keys()]) if (hit(p)) this.docs.delete(p);
+    this.back = this.back.filter((p) => !hit(p));
+    this.fwd = this.fwd.filter((p) => !hit(p));
+    this.syncHistory();
+  }
+
+  // ---------- Files outside the structure ----------
+
+  async openFile() {
+    try {
+      const path = await api.pickOpenFile();
+      if (!path) return;
+      if (!isExternal(path)) await this.refreshTree();
+      await this.open(path, { newTab: true });
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  async saveAs() {
+    const from = this.active;
+    if (!from) return;
+    try {
+      const to = await api.pickSavePath(baseName(from));
+      if (!to || to === from) return;
+      const text = this.docText(from) ?? "";
+      await api.writeNote(to, text);
+      if (!isExternal(to)) await this.refreshTree();
+      await this.open(to, { newTab: true });
+      await this.close(from);
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  /**
+   * Saves pending edits before the window closes. Returns false if something couldn't be
+   * saved and the user chose to keep the window open.
+   */
+  async readyToClose(): Promise<boolean> {
+    this.saveSession();
+    await this.flush();
+    if (this.failed.size === 0) return true;
+    return this.confirm({
+      title: "Close without saving?",
+      body: "Some changes couldn't be saved. If you close now, they'll be lost.",
+      confirmLabel: "Close anyway",
+      danger: true,
+    });
+  }
+
+  /** Ctrl+S: writes pending edits now and retries any that failed. Autosave does the rest. */
+  async saveNow() {
+    await this.flush();
+    this.updateSaveStatus();
+  }
+
+  // ---------- Tabs ----------
+
+  private loadDoc(path: string, text: string): Doc {
+    const ref = { path };
+    const doc: Doc = {
+      ref,
+      state: createState(text, {
+        onChange: (t, local) => this.changed(ref.path, t, local),
+        onCursor: (line, col) => {
+          if (this.active === ref.path) this.cursor = { line, col };
+          this.saveSessionSoon();
+        },
+        onTransactions: (trs) => this.mirror(ref.path, trs, "main"),
+        onError: (e) => this.fail(e),
+        onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
+      }),
+    };
+    this.docs.set(path, doc);
+    return doc;
+  }
+
+  /**
+   * Shows `path` in the main pane. By default it replaces the current tab;
+   * `newTab` opens it next to the current one. An already open note is just activated.
+   */
+  async open(path: string, opts: { line?: number; fromHistory?: boolean; newTab?: boolean } = {}): Promise<boolean> {
+    try {
+      if (!this.docs.has(path)) this.loadDoc(path, await api.readNote(path));
+      if (!this.tabs.includes(path)) {
+        const i = this.active ? this.tabs.indexOf(this.active) : -1;
+        if (opts.newTab || i < 0) {
+          const at = i < 0 ? this.tabs.length : i + 1;
+          this.tabs = [...this.tabs.slice(0, at), path, ...this.tabs.slice(at)];
+        } else {
+          const replaced = this.tabs[i];
+          this.tabs = this.tabs.map((p, j) => (j === i ? path : p));
+          await this.release(replaced);
+        }
+      }
+      if (!opts.fromHistory && this.active && this.active !== path) {
+        this.back.push(this.active);
+        this.fwd = [];
+      }
+      this.syncHistory();
+      this.activate(path);
+      if (opts.line) this.goToLine(opts.line);
+      return true;
+    } catch (e) {
+      this.fail(e);
+      return false;
+    }
+  }
+
+  /** Drops a document that's no longer shown anywhere (after saving it). */
+  private async release(path: string) {
+    if (this.tabs.includes(path) || this.splitTabs.includes(path)) return;
+    if (this.view && this.active === path) this.storeActive();
+    await this.flushOne(path);
+    this.dropDoc(path);
+  }
+
+  /** Forgets a document no pane shows, unless its edits couldn't be saved yet. */
+  private dropDoc(path: string) {
+    if (!this.failed.has(path)) this.docs.delete(path);
+  }
+
+  private storeActive() {
+    if (this.view && this.active && this.docs.has(this.active)) {
+      this.docs.get(this.active)!.state = this.view.state;
+    }
+  }
+
+  private activate(path: string) {
+    // Keep the outgoing tab's latest state (undo history, cursor) before switching.
+    if (this.active !== path) this.storeActive();
+    this.active = path;
+    this.selectedPath = isExternal(path) ? null : path;
+    if (this.autoReveal) this.revealActive();
+    const st = this.docs.get(path)!.state;
+    this.done = progress(st.doc.toString());
+    const head = st.selection.main.head;
+    const line = st.doc.lineAt(head);
+    this.cursor = { line: line.number, col: head - line.from + 1 };
+    if (this.view) {
+      this.view.setState(st);
+      this.view.dispatch({ effects: EditorView.scrollIntoView(st.selection.main.head, { y: "nearest" }) });
+      this.view.focus();
+      syncFocus(this.view);
+    }
+  }
+
+  attachView(view: EditorView) {
+    this.view = view;
+    if (this.active) {
+      const st = this.docs.get(this.active)!.state;
+      view.setState(st);
+      // A restored note opens scrolled to where its cursor was.
+      view.dispatch({ effects: EditorView.scrollIntoView(st.selection.main.head, { y: "center" }) });
+      syncFocus(view);
+    }
+  }
+
+  async close(path: string, opts: { save?: boolean } = {}) {
+    if (opts.save !== false) await this.flushOne(path);
+    if (this.active === path) this.storeActive();
+    const i = this.tabs.indexOf(path);
+    this.tabs = this.tabs.filter((p) => p !== path);
+    this.back = this.back.filter((p) => p !== path);
+    this.fwd = this.fwd.filter((p) => p !== path);
+    this.syncHistory();
+    if (!this.splitTabs.includes(path)) this.dropDoc(path);
+    if (this.active === path) {
+      const next = this.tabs[Math.min(i, this.tabs.length - 1)];
+      if (next) this.activate(next);
+      else {
+        this.active = null;
+        this.done = { done: 0, total: 0 };
+      }
+    }
+  }
+
+  /** Moves a tab to a new index (drag and drop). */
+  moveTab(path: string, toIndex: number) {
+    const rest = this.tabs.filter((p) => p !== path);
+    const i = Math.max(0, Math.min(toIndex, rest.length));
+    this.tabs = [...rest.slice(0, i), path, ...rest.slice(i)];
+  }
+
+  /** A note that can't be opened any more (deleted, moved outside Jotsy) drops out of history. */
+  async goBack() {
+    const p = this.back.pop();
+    if (!p) return;
+    const from = this.active;
+    if ((await this.open(p, { fromHistory: true })) && from && from !== p) this.fwd.push(from);
+    this.syncHistory();
+  }
+
+  async goForward() {
+    const p = this.fwd.pop();
+    if (!p) return;
+    const from = this.active;
+    if ((await this.open(p, { fromHistory: true })) && from && from !== p) this.back.push(from);
+    this.syncHistory();
+  }
+
+  private syncHistory() {
+    this.canBack = this.back.length > 0;
+    this.canFwd = this.fwd.length > 0;
+  }
+
+  private goToLine(n: number) {
+    const v = this.view;
+    if (!v) return;
+    const line = v.state.doc.line(Math.min(Math.max(n, 1), v.state.doc.lines));
+    v.dispatch({ selection: { anchor: line.from, head: line.to }, scrollIntoView: true });
+    v.focus();
+  }
+
+  // ---------- Split pane and windows ----------
+
+  /** Opens `path` in the split pane as a new tab next to its active one (or activates it). */
+  async openToRight(path: string) {
+    try {
+      this.storeActive();
+      const text = this.docText(path) ?? (await api.readNote(path));
+      if (!this.docs.has(path)) this.loadDoc(path, text);
+      if (!this.splitTabs.includes(path)) {
+        const i = this.splitPath ? this.splitTabs.indexOf(this.splitPath) : -1;
+        const at = i < 0 ? this.splitTabs.length : i + 1;
+        this.splitTabs = [...this.splitTabs.slice(0, at), path, ...this.splitTabs.slice(at)];
+      }
+      this.splitPath = path;
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  openSplitTab(path: string) {
+    if (this.splitTabs.includes(path)) this.splitPath = path;
+  }
+
+  /** Closes a split tab; closing the last one closes the pane. */
+  async closeSplitTab(path: string, opts: { save?: boolean } = {}) {
+    const i = this.splitTabs.indexOf(path);
+    if (i < 0) return;
+    this.splitTabs = this.splitTabs.filter((p) => p !== path);
+    this.splitStates.delete(path);
+    if (this.splitTabs.length === 0) {
+      this.splitPath = null;
+      this.splitView = null;
+    } else if (this.splitPath === path) {
+      this.splitPath = this.splitTabs[Math.min(i, this.splitTabs.length - 1)];
+    }
+    if (!this.tabs.includes(path)) {
+      if (opts.save !== false) await this.flushOne(path);
+      this.dropDoc(path);
+    }
+  }
+
+  moveSplitTab(path: string, toIndex: number) {
+    const rest = this.splitTabs.filter((p) => p !== path);
+    const i = Math.max(0, Math.min(toIndex, rest.length));
+    this.splitTabs = [...rest.slice(0, i), path, ...rest.slice(i)];
+  }
+
+  /** The split pane's editor state for `path`: the kept one (cursor, undo) unless the text changed meanwhile. */
+  splitStateFor(path: string): EditorState {
+    const kept = this.splitStates.get(path);
+    if (kept && kept.doc.toString() === (this.docText(path) ?? "")) return kept;
+    return this.splitState(path);
+  }
+
+  /** Keeps a split tab's editor state while another split tab is shown. */
+  keepSplitState(path: string, state: EditorState) {
+    if (this.splitTabs.includes(path)) this.splitStates.set(path, state);
+  }
+
+  /** Creates the split pane's own editor state for the shared document. */
+  splitState(path: string): EditorState {
+    const text = this.docText(path) ?? "";
+    return createState(text, {
+      onChange: (t, local) => this.changed(path, t, local),
+      onCursor: () => {},
+      onTransactions: (trs) => this.mirror(path, trs, "split"),
+      onError: (e) => this.fail(e),
+      onLateImages: (names, pos) => this.linkLateImages(path, names, pos),
+    });
+  }
+
+  closeSplit() {
+    for (const p of [...this.splitTabs]) void this.closeSplitTab(p);
+  }
+
+  /** Copies edits between the main pane and the split pane when both show the same note. */
+  private mirror(path: string, trs: readonly Transaction[], from: "main" | "split") {
+    const apply = (view: EditorView) => {
+      for (const tr of trs) view.dispatch({ changes: tr.changes, annotations: syncAnnotation.of(true) });
+    };
+    if (from === "main") {
+      if (this.splitPath === path && this.splitView) apply(this.splitView);
+    } else if (this.active === path && this.view) {
+      apply(this.view);
+    } else {
+      const doc = this.docs.get(path);
+      if (doc) for (const tr of trs) doc.state = doc.state.update({ changes: tr.changes, annotations: syncAnnotation.of(true) }).state;
+    }
+  }
+
+  async openInNewWindow(path: string) {
+    if (!isTauri) return;
+    try {
+      await this.flushOne(path);
+      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+      new WebviewWindow(`note-${Date.now()}`, {
+        url: `/?note=${encodeURIComponent(path)}`,
+        title: displayName(path),
+        width: 760,
+        height: 640,
+        minWidth: 480,
+        minHeight: 320,
+        decorations: false,
+        dragDropEnabled: false,
+        visible: false,
+      });
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  // ---------- Documents ----------
+
+  private docText(path: string): string | null {
+    if (this.active === path && this.view) return this.view.state.doc.toString();
+    const doc = this.docs.get(path);
+    return doc ? doc.state.doc.toString() : null;
+  }
+
+  /** Replaces a loaded document's text (keeps undo history). */
+  private replaceDoc(path: string, text: string) {
+    const doc = this.docs.get(path);
+    if (!doc) return;
+    const spec = (len: number) => ({ changes: { from: 0, to: len, insert: text }, annotations: syncAnnotation.of(true) });
+    if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
+    else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state.doc.length));
+    if (this.active === path) this.done = progress(text);
+  }
+
+  /** Picks up edits made outside Jotsy (another window, OneDrive sync) when the window regains focus. */
+  private async reloadFromDisk() {
+    // A note with edits not yet on disk (waiting, being written, or failed) keeps its own text.
+    const busy = (p: string) => this.timers.has(p) || this.writing.has(p) || this.failed.has(p);
+    for (const path of [...this.docs.keys()]) {
+      if (busy(path)) continue;
+      try {
+        const disk = await api.readNote(path);
+        // The user may have typed, or a save may have started, while the file was read.
+        if (busy(path) || !this.docs.has(path)) continue;
+        if (disk !== this.docText(path)) this.replaceDoc(path, disk);
+      } catch {
+        // The file may have been moved or deleted; leave the open copy alone.
+      }
+    }
+  }
+
+  // ---------- Saving ----------
+
+  /** `local` is false for text copied in (from the other split pane or from disk): nothing to save. */
+  private changed(path: string, doc: string, local: boolean) {
+    if (this.active === path) this.done = progress(doc);
+    if (!local) return;
+    this.saveStatus = "saving";
+    clearTimeout(this.timers.get(path));
+    this.timers.set(path, setTimeout(() => this.save(path, doc), SAVE_DELAY_MS));
+  }
+
+  private async save(path: string, doc: string) {
+    this.timers.delete(path);
+    this.writing.set(path, (this.writing.get(path) ?? 0) + 1);
+    try {
+      await api.writeNote(path, doc);
+      this.failed.delete(path);
+    } catch (e) {
+      this.failed.add(path);
+      this.fail(e);
+    } finally {
+      const n = (this.writing.get(path) ?? 1) - 1;
+      if (n > 0) this.writing.set(path, n);
+      else this.writing.delete(path);
+      this.updateSaveStatus();
+    }
+  }
+
+  private updateSaveStatus() {
+    this.saveStatus = this.failed.size ? "error" : this.timers.size || this.writing.size ? "saving" : "saved";
+  }
+
+  /** Saves `path` now if it has an edit waiting or one that failed to save. */
+  private async flushOne(path: string) {
+    const t = this.timers.get(path);
+    if (!t && !this.failed.has(path)) return;
+    clearTimeout(t);
+    const doc = this.docText(path);
+    if (doc !== null) await this.save(path, doc);
+    else {
+      this.timers.delete(path);
+      this.failed.delete(path);
+      this.updateSaveStatus();
+    }
+  }
+
+  async flush() {
+    const paths = new Set([...this.timers.keys(), ...this.failed]);
+    await Promise.all([...paths].map((p) => this.flushOne(p)));
+  }
+
+  /** Links images that finished saving after the editor had moved on from their note. */
+  private async linkLateImages(path: string, names: string[], pos: number) {
+    const view = this.active === path ? this.view : this.splitPath === path ? this.splitView : null;
+    if (view) return insertImageLinks(view, names, pos);
+    const doc = this.docs.get(path);
+    if (doc) {
+      doc.state = doc.state.update(imageLinksSpec(doc.state, names, pos)).state;
+      this.changed(path, doc.state.doc.toString(), true);
+      return;
+    }
+    // The note's tab was closed or replaced meanwhile; it was saved then, so link it on disk.
+    try {
+      const on = EditorState.create({ doc: await api.readNote(path) });
+      await api.writeNote(path, on.update(imageLinksSpec(on, names, pos)).state.doc.toString());
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  // ---------- Images ----------
+
+  /** Moves images no note links to into the Recycle Bin, after asking. */
+  async cleanUnusedImages() {
+    try {
+      // Links typed or deleted a moment ago must be on disk before the scan.
+      await this.flush();
+      const names = await api.unusedAttachments();
+      if (!names.length) {
+        this.fail("No unused images.");
+        return;
+      }
+      const ok = await this.confirm({
+        title: "Clean unused images",
+        body:
+          `${names.length} image${names.length === 1 ? "" : "s"} in the attachments folder ` +
+          `${names.length === 1 ? "isn't" : "aren't"} linked from any note in the vault. Notes opened from outside the vault aren't checked. ` +
+          `Move ${names.length === 1 ? "it" : "them"} to the Recycle Bin?`,
+        confirmLabel: "Move to Recycle Bin",
+        danger: true,
+      });
+      if (ok) await api.trashAttachments(names);
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  // ---------- Search ----------
+
+  private searchSeq = 0;
+
+  async runSearch(q: string) {
+    this.searchQuery = q;
+    // Only the latest query may set the results; a slower older one is dropped.
+    const seq = ++this.searchSeq;
+    try {
+      // Search what's on disk, including edits still waiting for autosave.
+      await this.flush();
+      const hits = q.trim() ? await api.searchNotes(q) : [];
+      if (seq === this.searchSeq) this.searchHits = hits;
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  searchFor(text: string) {
+    this.sidebarOpen = true;
+    this.sidebarMode = "search";
+    this.runSearch(text);
+  }
+
+  // ---------- Dialogs ----------
+
+  confirm(o: { title: string; body: string; confirmLabel: string; danger?: boolean }): Promise<boolean> {
+    this.closeModal(null);
+    return new Promise((resolve) => {
+      this.modal = { kind: "confirm", danger: false, ...o, resolve };
+    });
+  }
+
+  pick(o: { title: string; placeholder: string; options: PickOption[] }): Promise<string | null> {
+    this.closeModal(null);
+    return new Promise((resolve) => {
+      this.modal = { kind: "pick", ...o, resolve };
+    });
+  }
+
+  /** Asks for a shot number range for Insert > Shots list. */
+  askShots(): Promise<ShotRange | null> {
+    // A dialog already open is cancelled, so its caller isn't left waiting forever.
+    this.closeModal(null);
+    return new Promise((resolve) => {
+      this.modal = { kind: "shots", resolve };
+    });
+  }
+
+  /** Asks for a link's text and address, starting from the current ones. */
+  editLink(link: LinkEdit): Promise<LinkEdit | null> {
+    this.closeModal(null);
+    return new Promise((resolve) => {
+      this.modal = { kind: "link", ...link, resolve };
+    });
+  }
+
+  closeModal(result: boolean | string | ShotRange | LinkEdit | null) {
+    const m = this.modal;
+    this.modal = null;
+    if (!m) return;
+    if (m.kind === "confirm") m.resolve(result === true);
+    else if (m.kind === "shots") m.resolve(result && typeof result === "object" && "step" in result ? result : null);
+    else if (m.kind === "link") m.resolve(result && typeof result === "object" && "url" in result ? result : null);
+    else m.resolve(typeof result === "string" ? result : null);
+  }
+
+  // ---------- Theme ----------
+
+  setTheme(t: Theme) {
+    this.theme = t;
+    localStorage.setItem("jotsy.theme", t);
+    this.applyTheme();
+  }
+
+  private applyTheme() {
+    const t =
+      this.theme === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : this.theme;
+    document.documentElement.dataset.theme = t;
+  }
+
+  // ---------- Errors ----------
+
+  fail(e: unknown) {
+    this.error = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+    setTimeout(() => (this.error = null), 4000);
+  }
+}
+
+export const app = new AppStore();

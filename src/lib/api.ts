@@ -1,0 +1,127 @@
+// Thin typed wrapper over the Rust vault commands.
+// Paths are vault-relative with forward slashes, or "ext:<absolute path>"
+// for files opened from outside the vault.
+
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { mockApi } from "./mock";
+
+export interface Entry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  children: Entry[];
+}
+
+export interface SearchHit {
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** True inside the Tauri app; false in a plain browser preview. */
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+const tauriApi = {
+  vaultInfo: () => invoke<{ root: string; attachments: string }>("vault_info"),
+  listTree: () => invoke<Entry[]>("list_tree"),
+  readNote: (path: string) => invoke<string>("read_note", { path }),
+  writeNote: (path: string, content: string) => invoke<void>("write_note", { path, content }),
+  createNote: (dir: string) => invoke<string>("create_note", { dir }),
+  createFolder: (dir: string) => invoke<string>("create_folder", { dir }),
+  renameEntry: (path: string, newName: string) => invoke<string>("rename_entry", { path, newName }),
+  copyEntry: (path: string) => invoke<string>("copy_entry", { path }),
+  moveEntry: (path: string, destDir: string) => invoke<string>("move_entry", { path, destDir }),
+  deleteEntry: (path: string) => invoke<void>("delete_entry", { path }),
+  absolutePath: (path: string) => invoke<string>("absolute_path", { path }),
+  revealInExplorer: (path: string) => invoke<void>("reveal_in_explorer", { path }),
+  pickOpenFile: () => invoke<string | null>("pick_open_file"),
+  pickSavePath: (suggested: string) => invoke<string | null>("pick_save_path", { suggested }),
+  searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
+  saveAttachment: (name: string, bytes: Uint8Array) => invoke<string>("save_attachment", bytes, { headers: { name } }),
+  pickImage: (stem: string) => invoke<string | null>("pick_image", { stem }),
+  copyImage: (name: string) => invoke<void>("copy_image", { name }),
+  clipboardHasImage: () => invoke<boolean>("clipboard_has_image"),
+  pasteClipboardImage: (name: string) => invoke<string>("paste_clipboard_image", { name }),
+  revealAttachment: (name: string) => invoke<void>("reveal_attachment", { name }),
+  unusedAttachments: () => invoke<string[]>("unused_attachments"),
+  trashAttachments: (names: string[]) => invoke<void>("trash_attachments", { names }),
+  /** Opens a web link in the default browser. */
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** URL the webview loads an attachment from, given the folder from vaultInfo. */
+  attachmentUrl: (dir: string, name: string) => convertFileSrc(`${dir}\\${name}`),
+};
+
+export const api: typeof tauriApi = isTauri ? tauriApi : mockApi;
+
+// ---------- Clipboard ----------
+
+export async function copyText(text: string) {
+  if (isTauri) {
+    const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
+    await writeText(text);
+  } else {
+    await navigator.clipboard.writeText(text);
+  }
+}
+
+export async function readClipboard(): Promise<string> {
+  if (isTauri) {
+    const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+    return (await readText()) ?? "";
+  }
+  return navigator.clipboard.readText();
+}
+
+/** What Paste would get: the clipboard's text, and whether it holds an image instead. */
+export interface ClipboardContents {
+  /** "" when there is no text; null when it can't be told (a browser that won't let us read). */
+  text: string | null;
+  image: boolean;
+}
+
+export async function clipboardContents(): Promise<ClipboardContents> {
+  let text: string | null;
+  try {
+    text = await readClipboard();
+  } catch {
+    // The Tauri plugin fails when the clipboard is empty or holds no text (an image, say).
+    text = isTauri ? "" : null;
+  }
+  const image = text === "" && isTauri ? await api.clipboardHasImage().catch(() => false) : false;
+  return { text, image };
+}
+
+// ---------- Path helpers ----------
+
+export const isExternal = (path: string) => path.startsWith("ext:");
+
+/** Last path segment, for both vault and external paths. */
+export function baseName(path: string): string {
+  const p = path.replace(/^ext:/, "").replace(/\\/g, "/");
+  return p.slice(p.lastIndexOf("/") + 1);
+}
+
+/** "Cupidus/Layout/Notes.md" -> "Cupidus/Layout" ("" for root files; "" for external files). */
+export function parentDir(path: string): string {
+  if (isExternal(path)) return "";
+  const i = path.lastIndexOf("/");
+  return i < 0 ? "" : path.slice(0, i);
+}
+
+/** "Cupidus/Layout/Notes.md" -> "Notes" */
+export function displayName(path: string): string {
+  return baseName(path).replace(/\.(md|markdown|txt)$/i, "");
+}
+
+/** Folder parts shown in the breadcrumb row. */
+export function crumbParts(path: string): string[] {
+  if (isExternal(path)) {
+    const parts = path.slice(4).replace(/\\/g, "/").split("/");
+    return parts.slice(Math.max(0, parts.length - 3), -1);
+  }
+  return path.split("/").slice(0, -1);
+}
+
+export function fileKind(path: string): string {
+  return /\.txt$/i.test(path) ? "Plain text" : "Markdown";
+}

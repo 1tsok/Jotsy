@@ -1,0 +1,692 @@
+//! Vault: a folder of plain note files on disk.
+//!
+//! Paths crossing the IPC boundary are either
+//! - vault-relative with forward slashes (`Cupidus/Layout/Notes.md`), or
+//! - `ext:<absolute path>` for files outside the vault that the user picked
+//!   in an Open / Save dialog during this session.
+//! The frontend can never reach an arbitrary absolute path on its own.
+
+use serde::Serialize;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+/// File extensions shown in the tree and searchable.
+const NOTE_EXTENSIONS: &[&str] = &["md", "txt", "markdown"];
+const EXT_PREFIX: &str = "ext:";
+/// Vault-root folder holding every pasted or inserted image. Hidden from the tree; notes link
+/// to its files by name alone (`![](20261210-143012-a1b2c3.png)`), so moving or renaming a
+/// note never breaks a link.
+const ATTACHMENTS: &str = "attachments";
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+
+pub struct VaultState {
+    root: Mutex<Option<PathBuf>>,
+    /// Absolute paths outside the vault the user granted via a file dialog.
+    allowed: Mutex<HashSet<PathBuf>>,
+}
+
+impl VaultState {
+    pub fn new() -> Self {
+        Self { root: Mutex::new(None), allowed: Mutex::new(HashSet::new()) }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Entry {
+    name: String,
+    path: String,
+    is_dir: bool,
+    children: Vec<Entry>,
+}
+
+#[derive(Serialize)]
+pub struct SearchHit {
+    path: String,
+    line: usize,
+    text: String,
+}
+
+#[derive(Serialize)]
+pub struct VaultInfo {
+    root: String,
+    attachments: String,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// Resolves (and lazily creates) the vault root: `Documents/Jotsy`.
+fn root(app: &AppHandle, state: &State<VaultState>) -> CmdResult<PathBuf> {
+    let mut guard = state.root.lock().map_err(err)?;
+    if let Some(r) = guard.as_ref() {
+        return Ok(r.clone());
+    }
+    let docs = app.path().document_dir().map_err(err)?;
+    let r = docs.join("Jotsy");
+    if !r.exists() {
+        fs::create_dir_all(&r).map_err(err)?;
+        seed(&r).map_err(err)?;
+    }
+    // The webview shows images straight from disk through the asset protocol, but only these.
+    app.asset_protocol_scope().allow_directory(r.join(ATTACHMENTS), false).map_err(err)?;
+    *guard = Some(r.clone());
+    Ok(r)
+}
+
+/// Writes a small sample project into a brand-new vault.
+fn seed(root: &Path) -> std::io::Result<()> {
+    let project = root.join("Sample project");
+    fs::create_dir_all(&project)?;
+    fs::write(
+        project.join("Notes.md"),
+        "`010`\n~~Camera moves faster~~\nTrim the balcony, keep its shape\n\n`020`\nIdle pose on the ledge\nShe levitates\n\n`030`\n",
+    )?;
+    fs::write(root.join("Welcome.md"), "# Welcome to Jotsy\n\nRight-click a note or the editor to see what you can do.\n")?;
+    Ok(())
+}
+
+/// Joins a vault-relative path onto the root, rejecting anything that could escape it.
+fn resolve_rel(root: &Path, rel: &str) -> CmdResult<PathBuf> {
+    let rel_path = Path::new(rel);
+    for c in rel_path.components() {
+        if !matches!(c, Component::Normal(_)) {
+            return Err(format!("Invalid path: {rel}"));
+        }
+    }
+    Ok(root.join(rel_path))
+}
+
+/// Like `resolve_rel`, for a path naming one file or folder: "" (the vault itself) is refused,
+/// so no rename, move or delete can reach the whole vault.
+fn resolve_item(root: &Path, rel: &str) -> CmdResult<PathBuf> {
+    if rel.is_empty() {
+        return Err("Invalid path: the vault itself".into());
+    }
+    resolve_rel(root, rel)
+}
+
+/// Resolves either a vault-relative path or a granted `ext:` path.
+fn resolve(root: &Path, state: &State<VaultState>, path: &str) -> CmdResult<PathBuf> {
+    if let Some(abs) = path.strip_prefix(EXT_PREFIX) {
+        let p = PathBuf::from(abs);
+        let allowed = state.allowed.lock().map_err(err)?;
+        if allowed.contains(&p) {
+            return Ok(p);
+        }
+        return Err("That file isn't open in Jotsy.".into());
+    }
+    resolve_item(root, path)
+}
+
+/// `abs` relative to `root`, if it lies inside it. Windows paths ignore case, and a dialog may
+/// return `c:\users\…` for a vault at `C:\Users\…`.
+fn strip_root(root: &Path, abs: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = abs.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut parts = abs.components();
+    for rc in root.components() {
+        let ac = parts.next()?;
+        if !rc.as_os_str().eq_ignore_ascii_case(ac.as_os_str()) {
+            return None;
+        }
+    }
+    Some(parts.as_path().to_path_buf())
+}
+
+/// Turns an absolute path into the id the frontend uses, granting access if it's outside the vault.
+fn to_id(root: &Path, state: &State<VaultState>, abs: &Path) -> CmdResult<String> {
+    if let Some(rel) = strip_root(root, abs) {
+        return Ok(rel.to_string_lossy().replace('\\', "/"));
+    }
+    state.allowed.lock().map_err(err)?.insert(abs.to_path_buf());
+    Ok(format!("{EXT_PREFIX}{}", abs.to_string_lossy()))
+}
+
+fn to_rel(root: &Path, abs: &Path) -> String {
+    abs.strip_prefix(root).unwrap_or(abs).to_string_lossy().replace('\\', "/")
+}
+
+fn is_note(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| NOTE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn is_hidden(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.')).unwrap_or(false)
+}
+
+/// The vault's attachments folder itself (only at the root; a project may have its own folder
+/// of that name, which stays visible).
+fn is_attachments(root: &Path, path: &Path) -> bool {
+    path.parent() == Some(root)
+        && path.file_name().map(|n| n.eq_ignore_ascii_case(ATTACHMENTS)).unwrap_or(false)
+}
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// A file name the frontend chose for a new attachment: one plain segment with an image extension.
+fn check_attachment_name(name: &str) -> CmdResult<()> {
+    let ok = !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        && !name.starts_with('.')
+        && is_image(Path::new(name));
+    if ok { Ok(()) } else { Err(format!("Invalid image name: {name}")) }
+}
+
+/// An existing file's path in the attachments folder. Any name the user gave a file there is
+/// fine, spaces included; only a single path segment is accepted.
+fn attachment_path(root: &Path, name: &str) -> CmdResult<PathBuf> {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err(format!("Invalid image name: {name}"));
+    }
+    Ok(root.join(ATTACHMENTS).join(name))
+}
+
+/// Creates a new file (never overwriting one) and fills it with `write`. If filling fails, the
+/// half-written file is removed so no broken image is left behind.
+fn write_new_file(path: &Path, write: impl FnOnce(fs::File) -> CmdResult<()>) -> CmdResult<()> {
+    let file = fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(err)?;
+    write(file).map_err(|e| {
+        let _ = fs::remove_file(path);
+        e
+    })
+}
+
+/// Decodes %XX escapes the way a link's URL is read (invalid escapes stay as they are).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(hi << 4 | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Every note in the vault, for scanning which attachments are still linked.
+fn all_notes(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(items) = fs::read_dir(&dir) else { continue };
+        for item in items.flatten() {
+            let p = item.path();
+            if is_hidden(&p) || is_attachments(root, &p) {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if is_note(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+fn read_tree(root: &Path, dir: &Path) -> std::io::Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for item in fs::read_dir(dir)? {
+        let p = item?.path();
+        if is_hidden(&p) || is_attachments(root, &p) {
+            continue;
+        }
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if p.is_dir() {
+            out.push(Entry { name, path: to_rel(root, &p), is_dir: true, children: read_tree(root, &p)? });
+        } else if is_note(&p) {
+            out.push(Entry { name, path: to_rel(root, &p), is_dir: false, children: vec![] });
+        }
+    }
+    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    Ok(out)
+}
+
+/// Returns `dir/base.ext`, or `dir/base 2.ext`, `dir/base 3.ext`… if taken.
+fn unique_path(dir: &Path, base: &str, ext: Option<&str>, first: usize) -> PathBuf {
+    let make = |n: usize| {
+        let stem = if n == 1 { base.to_string() } else { format!("{base} {n}") };
+        match ext {
+            Some(e) => dir.join(format!("{stem}.{e}")),
+            None => dir.join(stem),
+        }
+    };
+    let mut n = first;
+    while make(n).exists() {
+        n += 1;
+    }
+    make(n)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for item in fs::read_dir(from)? {
+        let p = item?.path();
+        let dest = to.join(p.file_name().unwrap_or_default());
+        if p.is_dir() {
+            copy_dir(&p, &dest)?;
+        } else {
+            fs::copy(&p, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn vault_info(app: AppHandle, state: State<VaultState>) -> CmdResult<VaultInfo> {
+    let r = root(&app, &state)?;
+    Ok(VaultInfo {
+        root: r.to_string_lossy().to_string(),
+        attachments: r.join(ATTACHMENTS).to_string_lossy().to_string(),
+    })
+}
+
+// ---------- Attachments ----------
+
+/// Saves image bytes sent as the raw request body under the name in the `name` header.
+#[tauri::command]
+pub fn save_attachment(app: AppHandle, state: State<VaultState>, request: tauri::ipc::Request) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected image bytes.".into());
+    };
+    let name = request
+        .headers()
+        .get("name")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("Missing image name.")?
+        .to_string();
+    check_attachment_name(&name)?;
+    let dir = r.join(ATTACHMENTS);
+    fs::create_dir_all(&dir).map_err(err)?;
+    write_new_file(&dir.join(&name), |mut f| std::io::Write::write_all(&mut f, bytes).map_err(err))?;
+    Ok(name)
+}
+
+/// Shows an Open dialog for an image and copies it in as `<stem>.<its extension>`.
+/// Returns the new file name, or None if cancelled.
+#[tauri::command]
+pub async fn pick_image(app: AppHandle, state: State<'_, VaultState>, stem: String) -> CmdResult<Option<String>> {
+    let r = root(&app, &state)?;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Images", IMAGE_EXTENSIONS)
+        .blocking_pick_file();
+    let Some(src) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
+    let name = format!("{stem}.{ext}");
+    check_attachment_name(&name)?;
+    let dir = r.join(ATTACHMENTS);
+    fs::create_dir_all(&dir).map_err(err)?;
+    let dest = dir.join(&name);
+    if dest.exists() {
+        return Err("An image with that name is already there.".into());
+    }
+    if let Err(e) = fs::copy(&src, &dest) {
+        let _ = fs::remove_file(&dest);
+        return Err(err(e));
+    }
+    Ok(Some(name))
+}
+
+/// Puts a PNG attachment on the clipboard as an image.
+#[tauri::command]
+pub fn copy_image(app: AppHandle, state: State<VaultState>, name: String) -> CmdResult<()> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    let r = root(&app, &state)?;
+    let path = attachment_path(&r, &name)?;
+    if !name.to_ascii_lowercase().ends_with(".png") {
+        return Err("Only PNG images can be copied.".into());
+    }
+    let image = tauri::image::Image::from_path(&path).map_err(err)?;
+    app.clipboard().write_image(&image).map_err(err)
+}
+
+/// Whether the clipboard holds an image (a screenshot, say), for the menu's Paste.
+#[tauri::command]
+pub fn clipboard_has_image(app: AppHandle) -> bool {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().read_image().is_ok()
+}
+
+/// Saves the clipboard's image as a PNG attachment named `name`; returns the name.
+#[tauri::command]
+pub fn paste_clipboard_image(app: AppHandle, state: State<VaultState>, name: String) -> CmdResult<String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    let r = root(&app, &state)?;
+    check_attachment_name(&name)?;
+    if !name.to_ascii_lowercase().ends_with(".png") {
+        return Err("Clipboard images are saved as PNG.".into());
+    }
+    let image = app.clipboard().read_image().map_err(|_| "There's no image on the clipboard.")?;
+    let dir = r.join(ATTACHMENTS);
+    fs::create_dir_all(&dir).map_err(err)?;
+    write_new_file(&dir.join(&name), |file| {
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), image.width(), image.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(err)?;
+        writer.write_image_data(image.rgba()).map_err(err)?;
+        writer.finish().map_err(err)
+    })?;
+    Ok(name)
+}
+
+/// Opens File Explorer with the attachment selected.
+#[tauri::command]
+pub fn reveal_attachment(app: AppHandle, state: State<VaultState>, name: String) -> CmdResult<()> {
+    let r = root(&app, &state)?;
+    attachment_path(&r, &name)?;
+    reveal_in_explorer(app, state, format!("{ATTACHMENTS}/{name}"))
+}
+
+/// Attachment files no note in the vault mentions by name.
+#[tauri::command]
+pub fn unused_attachments(app: AppHandle, state: State<VaultState>) -> CmdResult<Vec<String>> {
+    let r = root(&app, &state)?;
+    let Ok(items) = fs::read_dir(r.join(ATTACHMENTS)) else { return Ok(vec![]) };
+    // Links are matched the way the editor resolves them: ignoring case (Windows file names do)
+    // and with %XX escapes decoded, so `Shot.PNG` or `my%20shot.png` still count as links.
+    let texts: Vec<String> = all_notes(&r)
+        .iter()
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .flat_map(|t| {
+            let lower = t.to_lowercase();
+            let decoded = percent_decode(&lower).to_lowercase();
+            [lower, decoded]
+        })
+        .collect();
+    let mut out = Vec::new();
+    for item in items.flatten() {
+        let p = item.path();
+        if !p.is_file() || !is_image(&p) {
+            continue;
+        }
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let needle = name.to_lowercase();
+        if !texts.iter().any(|t| t.contains(&needle)) {
+            out.push(name);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Moves the named attachments to the Recycle Bin.
+#[tauri::command]
+pub fn trash_attachments(app: AppHandle, state: State<VaultState>, names: Vec<String>) -> CmdResult<()> {
+    let r = root(&app, &state)?;
+    let paths = names.iter().map(|n| attachment_path(&r, n)).collect::<CmdResult<Vec<_>>>()?;
+    trash::delete_all(paths).map_err(err)
+}
+
+#[tauri::command]
+pub fn list_tree(app: AppHandle, state: State<VaultState>) -> CmdResult<Vec<Entry>> {
+    let r = root(&app, &state)?;
+    read_tree(&r, &r).map_err(err)
+}
+
+#[tauri::command]
+pub fn read_note(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    fs::read_to_string(resolve(&r, &state, &path)?).map_err(err)
+}
+
+#[tauri::command]
+pub fn write_note(app: AppHandle, state: State<VaultState>, path: String, content: String) -> CmdResult<()> {
+    let r = root(&app, &state)?;
+    let target = resolve(&r, &state, &path)?;
+    // Write to a temp file first, then rename, so a crash never leaves a half-written note.
+    let tmp = target.with_extension("jotsy-tmp");
+    fs::write(&tmp, content).map_err(err)?;
+    fs::rename(&tmp, &target).map_err(err)
+}
+
+#[tauri::command]
+pub fn create_note(app: AppHandle, state: State<VaultState>, dir: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    let d = resolve_rel(&r, &dir)?;
+    fs::create_dir_all(&d).map_err(err)?;
+    let p = unique_path(&d, "Untitled", Some("md"), 1);
+    fs::write(&p, "").map_err(err)?;
+    Ok(to_rel(&r, &p))
+}
+
+#[tauri::command]
+pub fn create_folder(app: AppHandle, state: State<VaultState>, dir: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    let d = resolve_rel(&r, &dir)?;
+    let p = unique_path(&d, "New folder", None, 1);
+    fs::create_dir_all(&p).map_err(err)?;
+    Ok(to_rel(&r, &p))
+}
+
+#[tauri::command]
+pub fn rename_entry(app: AppHandle, state: State<VaultState>, path: String, new_name: String) -> CmdResult<String> {
+    let name = new_name.trim();
+    if name.is_empty() || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        return Err("That name can't be used. Try another.".into());
+    }
+    let r = root(&app, &state)?;
+    let from = resolve_item(&r, &path)?;
+    let parent = from.parent().ok_or("Invalid path")?;
+    // Keep the original extension unless the user typed a note extension themselves.
+    // "Release v1.2" is a bare name, not a file with the extension "2".
+    let mut to = parent.join(name);
+    if from.is_file() && !is_note(Path::new(name)) {
+        if let Some(ext) = from.extension() {
+            to = parent.join(format!("{name}.{}", ext.to_string_lossy()));
+        }
+    }
+    // Windows names are case-insensitive: "notes" -> "Notes" is the same file, not a clash.
+    let same = to.to_string_lossy().to_lowercase() == from.to_string_lossy().to_lowercase();
+    if to.exists() && !same {
+        return Err("That name's already taken. Try another.".into());
+    }
+    fs::rename(&from, &to).map_err(err)?;
+    Ok(to_rel(&r, &to))
+}
+
+/// Duplicates a file or folder next to itself: `Notes 2.md`, `Notes 3.md`…
+#[tauri::command]
+pub fn copy_entry(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    let from = resolve_item(&r, &path)?;
+    let parent = from.parent().ok_or("Invalid path")?;
+    let stem = from.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    if from.is_dir() {
+        let name = from.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let to = unique_path(parent, &name, None, 2);
+        copy_dir(&from, &to).map_err(err)?;
+        Ok(to_rel(&r, &to))
+    } else {
+        let ext = from.extension().map(|e| e.to_string_lossy().to_string());
+        let to = unique_path(parent, &stem, ext.as_deref(), 2);
+        fs::copy(&from, &to).map_err(err)?;
+        Ok(to_rel(&r, &to))
+    }
+}
+
+/// Moves a file or folder into another vault folder ("" = vault root).
+#[tauri::command]
+pub fn move_entry(app: AppHandle, state: State<VaultState>, path: String, dest_dir: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    let from = resolve_item(&r, &path)?;
+    let dest = resolve_rel(&r, &dest_dir)?;
+    if dest.starts_with(&from) {
+        return Err("A folder can't be moved into itself.".into());
+    }
+    let to = dest.join(from.file_name().ok_or("Invalid path")?);
+    if to.exists() {
+        return Err("An item with that name is already there.".into());
+    }
+    fs::rename(&from, &to).map_err(err)?;
+    Ok(to_rel(&r, &to))
+}
+
+#[tauri::command]
+pub fn delete_entry(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<()> {
+    let r = root(&app, &state)?;
+    // Recycle Bin, never a permanent delete.
+    trash::delete(resolve_item(&r, &path)?).map_err(err)
+}
+
+#[tauri::command]
+pub fn absolute_path(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    Ok(resolve(&r, &state, &path)?.to_string_lossy().to_string())
+}
+
+/// Opens File Explorer with the item selected (or the vault root for "").
+#[tauri::command]
+pub fn reveal_in_explorer(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<()> {
+    let r = root(&app, &state)?;
+    let target = if path.is_empty() { r.clone() } else { resolve(&r, &state, &path)? };
+    // Vault ids use "/" ("New folder/Untitled.md"), and joining them keeps it, so the path comes
+    // out mixed ("C:\…\Jotsy\New folder/Untitled.md"). Explorer's "/select," doesn't understand
+    // that and falls back to a default folder; rebuilding from components gives only "\".
+    let target: PathBuf = target.components().collect();
+    let mut cmd = std::process::Command::new("explorer");
+    if path.is_empty() {
+        cmd.arg(&target);
+    } else {
+        // Explorer doesn't understand "/select,<path>" when the whole argument is quoted, which
+        // Rust does for paths with spaces; pass it raw with only the path quoted.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(format!("/select,\"{}\"", target.to_string_lossy()));
+        }
+        #[cfg(not(windows))]
+        cmd.arg(&target);
+    }
+    cmd.spawn().map(|_| ()).map_err(err)
+}
+
+/// Shows the Open dialog. Returns a path id, or None if cancelled.
+#[tauri::command]
+pub async fn pick_open_file(app: AppHandle, state: State<'_, VaultState>) -> CmdResult<Option<String>> {
+    let r = root(&app, &state)?;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Notes", &["md", "txt", "markdown"])
+        .add_filter("All files", &["*"])
+        .set_directory(&r)
+        .blocking_pick_file();
+    match picked.and_then(|p| p.into_path().ok()) {
+        Some(abs) => Ok(Some(to_id(&r, &state, &abs)?)),
+        None => Ok(None),
+    }
+}
+
+/// Shows the Save As dialog. Returns a path id, or None if cancelled.
+#[tauri::command]
+pub async fn pick_save_path(
+    app: AppHandle,
+    state: State<'_, VaultState>,
+    suggested: String,
+) -> CmdResult<Option<String>> {
+    let r = root(&app, &state)?;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Markdown", &["md"])
+        .add_filter("Plain text", &["txt"])
+        .set_directory(&r)
+        .set_file_name(&suggested)
+        .blocking_save_file();
+    match picked.and_then(|p| p.into_path().ok()) {
+        Some(abs) => Ok(Some(to_id(&r, &state, &abs)?)),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn search_notes(app: AppHandle, state: State<VaultState>, query: String) -> CmdResult<Vec<SearchHit>> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+    let r = root(&app, &state)?;
+    let mut hits = Vec::new();
+    let mut stack = vec![r.clone()];
+    while let Some(dir) = stack.pop() {
+        // A folder that can't be read (permissions, a cloud placeholder) is skipped, not fatal.
+        let Ok(items) = fs::read_dir(&dir) else { continue };
+        for item in items.flatten() {
+            let p = item.path();
+            if is_hidden(&p) {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !is_note(&p) {
+                continue;
+            }
+            let rel = to_rel(&r, &p);
+            // Match on the file name as well as on its lines.
+            if p.file_name().map(|n| n.to_string_lossy().to_lowercase().contains(&q)).unwrap_or(false) {
+                hits.push(SearchHit { path: rel.clone(), line: 0, text: String::new() });
+            }
+            if let Ok(text) = fs::read_to_string(&p) {
+                for (i, line) in text.lines().enumerate() {
+                    if line.to_lowercase().contains(&q) {
+                        hits.push(SearchHit { path: rel.clone(), line: i + 1, text: line.trim().to_string() });
+                        if hits.len() >= 200 {
+                            return Ok(hits);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// Opens a web link in the default browser. Only plain http(s) links, so a note can't launch
+/// local programs or files this way.
+#[tauri::command]
+pub fn open_url(url: String) -> CmdResult<()> {
+    let ok = (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
+    if !ok {
+        return Err("Not a web link".into());
+    }
+    std::process::Command::new("rundll32")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(&url)
+        .spawn()
+        .map(|_| ())
+        .map_err(err)
+}

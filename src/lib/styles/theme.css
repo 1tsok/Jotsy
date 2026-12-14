@@ -1,0 +1,217 @@
+/*
+ * Jotsy design tokens.
+ * Warm, quiet palette.
+ * Spacing follows a 4 / 8 px grid; heights below are the only "magic numbers".
+ */
+
+:root {
+  /* Layout */
+  --strip-h: 36px;       /* top strip and breadcrumb row */
+  --btn: 28px;           /* square icon button */
+  --row-h: 28px;         /* tree row */
+  --status-h: 24px;      /* status bar */
+  --indent: 20px;        /* tree indent per level */
+  --sidebar-w: 240px;
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-6: 24px;
+  --radius-sm: 6px;
+  --radius: 8px;
+  --icon: 16px;
+
+  /* Type */
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --fs-ui: 13px;
+  --fs-small: 12px;
+  --fs-text: 15px;
+  --lh-text: 1.7;
+
+  --dur: 120ms;
+}
+
+/* Light — ivory paper */
+:root,
+[data-theme="light"] {
+  --bg-editor: #faf9f5;
+  --bg-side: #f0eee6;
+  --bg-popover: #ffffff;
+  --text-1: #141413;
+  --text-2: #5e5d59;
+  --text-3: #8f8d86;
+  --border: rgba(20, 20, 19, 0.1);
+  --border-strong: rgba(20, 20, 19, 0.18);
+  --hover: rgba(20, 20, 19, 0.05);
+  --selected: rgba(20, 20, 19, 0.08);
+  --chip: rgba(20, 20, 19, 0.06);
+  --accent: #d97757;            /* clay — brand mark only */
+  --focus: #2c84db;
+  --selection: rgba(217, 119, 87, 0.22);
+  --highlight: rgba(242, 196, 70, 0.4);
+  /* Colored highlights (==🟣text==); the swatches are the menu dots. */
+  --hl-red: rgba(229, 72, 77, 0.24);
+  --hl-orange: rgba(240, 140, 58, 0.28);
+  --hl-yellow: rgba(242, 196, 70, 0.4);
+  --hl-green: rgba(63, 185, 80, 0.24);
+  --hl-blue: rgba(59, 130, 246, 0.22);
+  --hl-purple: rgba(167, 139, 250, 0.3);
+  --swatch-red: #e5484d;
+  --swatch-orange: #f08c3a;
+  --swatch-yellow: #e8c547;
+  --swatch-green: #3fb950;
+  --swatch-blue: #3b82f6;
+  --swatch-purple: #a78bfa;
+  /* Code in fenced blocks */
+  --code-keyword: #a3456f;
+  --code-string: #3d7a3a;
+  --code-number: #b35c12;
+  --code-function: #2f6fb0;
+  --code-type: #8a5a00;
+  --code-property: #6b4fa0;
+  --done: #1f8a5f;              /* shot done check */
+  --danger: #b53333;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.08);
+  --close-hover: #c42b1c;
+  color-scheme: light;
+}
+
+/* Dark — warm charcoal */
+[data-theme="dark"] {
+  --bg-editor: #262624;
+  --bg-side: #1f1e1d;
+  --bg-popover: #30302e;
+  --text-1: #f5f4ef;
+  --text-2: #b7b5ae;
+  --text-3: #85837d;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --hover: rgba(255, 255, 255, 0.05);
+  --selected: rgba(255, 255, 255, 0.09);
+  --chip: rgba(255, 255, 255, 0.08);
+  --accent: #d97757;
+  --focus: #5aa2f0;
+  --selection: rgba(217, 119, 87, 0.3);
+  --highlight: rgba(242, 196, 70, 0.28);
+  --hl-red: rgba(229, 72, 77, 0.34);
+  --hl-orange: rgba(240, 140, 58, 0.34);
+  --hl-yellow: rgba(242, 196, 70, 0.28);
+  --hl-green: rgba(63, 185, 80, 0.3);
+  --hl-blue: rgba(59, 130, 246, 0.34);
+  --hl-purple: rgba(167, 139, 250, 0.34);
+  --code-keyword: #e88bb5;
+  --code-string: #a5d18f;
+  --code-number: #f0a868;
+  --code-function: #7ab4f0;
+  --code-type: #e8c56b;
+  --code-property: #c3a6f0;
+  --done: #5dcaa5;
+  --danger: #f08a8a;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.4), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --close-hover: #c42b1c;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-editor);
+  color: var(--text-1);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: default;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* Square icon button used across the strip, sidebar and status bar */
+.icon-btn {
+  width: var(--btn);
+  height: var(--btn);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  transition: background var(--dur), color var(--dur);
+}
+.icon-btn:hover {
+  background: var(--hover);
+  color: var(--text-1);
+}
+.icon-btn.active {
+  background: var(--selected);
+  color: var(--text-1);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Full-size image view opened by clicking an image in a note. */
+.jotsy-image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  cursor: zoom-out;
+}
+.jotsy-image-viewer img {
+  max-width: 95vw;
+  max-height: 95vh;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop);
+}
+
+/* Where a dragged image will land in the note. */
+.jotsy-drop-line {
+  position: fixed;
+  z-index: 1000;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.jotsy-dragging-image,
+.jotsy-dragging-image * {
+  cursor: grabbing !important;
+}

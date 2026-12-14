@@ -1,0 +1,32 @@
+[package]
+name = "jotsy"
+version = "1.1.0"
+description = "A lightweight notes editor for quick, short notes"
+authors = ["Jotsy"]
+license = "MIT"
+edition = "2024"
+
+[lib]
+# The `_lib` suffix keeps the lib name distinct from the bin name (needed on Windows).
+name = "jotsy_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+trash = "5"
+png = "0.18"
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+
+# Size-focused release profile, see https://tauri.app/concept/size/
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Jotsy</title>
+  <g transform="translate(128 128) scale(1.1) translate(-131 -134.5)">
+    <path d="M146 100 V170 C146 232 76 236 76 196 C76 164 124 156 186 150" fill="none" stroke="currentColor" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="146" cy="52" r="20" fill="currentColor"/>
+  </g>
+</svg>

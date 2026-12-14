@@ -1,0 +1,134 @@
+// In-memory vault used when the UI runs in a plain browser (design preview, tests).
+// Mirrors the Rust commands closely enough to exercise the whole interface.
+
+import type { Entry, SearchHit } from "./api";
+
+const files = new Map<string, string>([
+  ["Cupidus/Layout/Notes.md", "`030`\n~~Cupidus lower and back by 50%~~\n~~Crystal further left~~\n\n`050`\nIdle on Allure\nShe levitates\n\n`060`\nDim the body\nStart move A\n"],
+  ["Cupidus/Previz/Blocking.md", "`010`\nCamera flies through the arch\n"],
+  ["Conan/Ideas.md", "Rework the intro\n"],
+  ["Sachi/Notes.md", "`020`\n~~Hold longer on the reveal~~\n"],
+  [
+    "Welcome.md",
+    "# Welcome to Jotsy\n\nA **bold** idea, an *italic* one and ==a highlight==.\n\n- [x] Checked task\n- [ ] Open task\n\tA detail line\n\tAnother detail\n- [ ] Third task\n\n> [!warning] Check the lighting\n> Contents\n\n`010`\n~~Done already~~\n\nEnd.\n",
+  ],
+]);
+const dirs = new Set<string>(["Cupidus", "Cupidus/Layout", "Cupidus/Previz", "Conan", "Grand Oak", "Sachi", "Vallaryn"]);
+
+function tree(prefix: string): Entry[] {
+  const out: Entry[] = [];
+  const depth = prefix ? prefix.split("/").length : 0;
+  for (const d of dirs) {
+    const parts = d.split("/");
+    if (parts.length === depth + 1 && d.startsWith(prefix ? prefix + "/" : "")) {
+      out.push({ name: parts[depth], path: d, is_dir: true, children: tree(d) });
+    }
+  }
+  for (const f of files.keys()) {
+    const parts = f.split("/");
+    if (parts.length === depth + 1 && f.startsWith(prefix ? prefix + "/" : "")) {
+      out.push({ name: parts[depth], path: f, is_dir: false, children: [] });
+    }
+  }
+  return out;
+}
+
+function unique(make: (n: number) => string, exists: (p: string) => boolean) {
+  let n = 1;
+  while (exists(make(n))) n++;
+  return make(n);
+}
+
+const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+
+/** Pasted images, as object URLs, by file name. */
+const images = new Map<string, string>();
+
+export const mockApi = {
+  vaultInfo: async () => ({ root: "(browser preview — in-memory vault)", attachments: "" }),
+  saveAttachment: async (name: string, bytes: Uint8Array) => {
+    const type = name.endsWith(".svg") ? "image/svg+xml" : `image/${name.slice(name.lastIndexOf(".") + 1)}`;
+    images.set(name, URL.createObjectURL(new Blob([bytes as BlobPart], { type })));
+    return name;
+  },
+  pickImage: async (_stem: string) => null as string | null,
+  copyImage: async (_name: string) => {},
+  clipboardHasImage: async () => false,
+  pasteClipboardImage: async (_name: string): Promise<string> => {
+    throw new Error("No clipboard images in the browser preview.");
+  },
+  revealAttachment: async (_name: string) => {},
+  openUrl: async (url: string) => void window.open(url, "_blank", "noopener"),
+  unusedAttachments: async () => {
+    const text = [...files.values()].join("\n");
+    return [...images.keys()].filter((n) => !text.includes(n));
+  },
+  trashAttachments: async (names: string[]) => names.forEach((n) => images.delete(n)),
+  attachmentUrl: (_dir: string, name: string) => images.get(name) ?? `/${name}`,
+  listTree: async () => tree(""),
+  readNote: async (path: string) => files.get(path) ?? "",
+  writeNote: async (path: string, content: string) => void files.set(path, content),
+  createNote: async (dir: string) => {
+    const p = unique((n) => join(dir, n === 1 ? "Untitled.md" : `Untitled ${n}.md`), (p) => files.has(p));
+    files.set(p, "");
+    return p;
+  },
+  createFolder: async (dir: string) => {
+    const p = unique((n) => join(dir, n === 1 ? "New folder" : `New folder ${n}`), (p) => dirs.has(p));
+    dirs.add(p);
+    return p;
+  },
+  renameEntry: async (path: string, newName: string) => {
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    if (files.has(path)) {
+      const ext = path.match(/\.[^./]+$/)?.[0] ?? "";
+      const to = join(parent, /\.(md|markdown|txt)$/i.test(newName) ? newName : newName + ext);
+      files.set(to, files.get(path)!);
+      files.delete(path);
+      return to;
+    }
+    const to = join(parent, newName);
+    for (const d of [...dirs]) if (d === path || d.startsWith(path + "/")) { dirs.delete(d); dirs.add(to + d.slice(path.length)); }
+    for (const [f, c] of [...files]) if (f.startsWith(path + "/")) { files.delete(f); files.set(to + f.slice(path.length), c); }
+    return to;
+  },
+  copyEntry: async (path: string) => {
+    const ext = path.match(/\.[^./]+$/)?.[0] ?? "";
+    const stem = path.slice(0, path.length - ext.length);
+    const p = unique((n) => `${stem} ${n + 1}${ext}`, (p) => files.has(p) || dirs.has(p));
+    if (files.has(path)) files.set(p, files.get(path)!);
+    else dirs.add(p);
+    return p;
+  },
+  moveEntry: async (path: string, destDir: string) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const to = join(destDir, name);
+    if (files.has(path)) {
+      files.set(to, files.get(path)!);
+      files.delete(path);
+    } else {
+      for (const d of [...dirs]) if (d === path || d.startsWith(path + "/")) { dirs.delete(d); dirs.add(to + d.slice(path.length)); }
+      for (const [f, c] of [...files]) if (f.startsWith(path + "/")) { files.delete(f); files.set(to + f.slice(path.length), c); }
+    }
+    return to;
+  },
+  absolutePath: async (path: string) => `C:\\Users\\you\\Documents\\Jotsy\\${path.replace(/\//g, "\\")}`,
+  revealInExplorer: async (_path: string) => {},
+  pickOpenFile: async () => null as string | null,
+  pickSavePath: async (_suggested: string) => null as string | null,
+  deleteEntry: async (path: string) => {
+    files.delete(path);
+    for (const d of [...dirs]) if (d === path || d.startsWith(path + "/")) dirs.delete(d);
+    for (const f of [...files.keys()]) if (f.startsWith(path + "/")) files.delete(f);
+  },
+  searchNotes: async (query: string): Promise<SearchHit[]> => {
+    const q = query.toLowerCase();
+    const hits: SearchHit[] = [];
+    for (const [path, text] of files) {
+      text.split("\n").forEach((line, i) => {
+        if (line.toLowerCase().includes(q)) hits.push({ path, line: i + 1, text: line.trim() });
+      });
+    }
+    return hits;
+  },
+};
