@@ -11,6 +11,7 @@
   import Resizer from "$lib/components/Resizer.svelte";
   import { SIDEBAR_DEFAULT } from "$lib/app.svelte";
   import { isExternal } from "$lib/api";
+  import { watchFileDrops } from "$lib/filedrop";
   import { appWindow } from "$lib/window";
 
   /** Below this width a drag snaps the sidebar closed. */
@@ -50,7 +51,13 @@
       if (!(e.target as HTMLElement).closest("input, textarea")) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);
+    const unDrop = watchFileDrops({
+      canDrop: () => !app.modal,
+      open: (paths) => void app.openDropped(paths),
+      onError: (e) => app.fail(e),
+    });
     return () => {
+      unDrop();
       window.removeEventListener("beforeunload", onUnload);
       void unClose.then((un) => un());
       window.removeEventListener("contextmenu", noMenu);

@@ -670,6 +670,14 @@ class AppStore {
     }
   }
 
+  /** Opens notes dropped on the window, each in its own tab; the last one ends up active. */
+  async openDropped(paths: string[]) {
+    this.menuOpen = this.settingsOpen = this.shortcutsOpen = false;
+    this.ctx = null;
+    if (paths.some((p) => !isExternal(p))) await this.refreshTree();
+    for (const path of paths) await this.open(path, { newTab: true });
+  }
+
   async saveAs() {
     const from = this.active;
     if (!from) return;

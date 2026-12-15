@@ -23,6 +23,11 @@ png = "0.18"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 
+# Only to ask WebView2 for the paths of dropped files; the same versions Tauri uses.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = "0.62"
+
 # Size-focused release profile, see https://tauri.app/concept/size/
 [profile.release]
 codegen-units = 1

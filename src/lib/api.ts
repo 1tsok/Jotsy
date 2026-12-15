@@ -22,6 +22,38 @@ export interface SearchHit {
 /** True inside the Tauri app; false in a plain browser preview. */
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** WebView2's side of the page, which can hand the app dropped files along with a message. */
+interface WebViewHost extends EventTarget {
+  postMessageWithAdditionalObjects(message: string, objects: ArrayLike<File>): void;
+}
+
+let lastDrop = 0;
+
+/**
+ * Path ids of notes dropped on the window. A page can't see where a file lives, so the files
+ * themselves go to the app, which can (src-tauri/src/filedrop.rs).
+ */
+function droppedNotes(files: File[]): Promise<string[]> {
+  const host = (window as unknown as { chrome: { webview: WebViewHost } }).chrome.webview;
+  const id = ++lastDrop;
+  return new Promise((resolve, reject) => {
+    const onReply = (e: Event) => {
+      const reply = (e as MessageEvent).data;
+      if (reply?.droppedFiles !== id) return;
+      host.removeEventListener("message", onReply);
+      if (reply.error) reject(new Error(reply.error));
+      else resolve(reply.paths);
+    };
+    host.addEventListener("message", onReply);
+    try {
+      host.postMessageWithAdditionalObjects(JSON.stringify({ droppedFiles: id }), files);
+    } catch (e) {
+      host.removeEventListener("message", onReply);
+      reject(e);
+    }
+  });
+}
+
 const tauriApi = {
   vaultInfo: () => invoke<{ root: string; attachments: string }>("vault_info"),
   listTree: () => invoke<Entry[]>("list_tree"),
@@ -36,6 +68,7 @@ const tauriApi = {
   absolutePath: (path: string) => invoke<string>("absolute_path", { path }),
   revealInExplorer: (path: string) => invoke<void>("reveal_in_explorer", { path }),
   pickOpenFile: () => invoke<string | null>("pick_open_file"),
+  droppedNotes,
   pickSavePath: (suggested: string) => invoke<string | null>("pick_save_path", { suggested }),
   searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
   saveAttachment: (name: string, bytes: Uint8Array) => invoke<string>("save_attachment", bytes, { headers: { name } }),

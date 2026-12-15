@@ -26,6 +26,7 @@ function tree(prefix: string): Entry[] {
     }
   }
   for (const f of files.keys()) {
+    if (f.startsWith("ext:")) continue;
     const parts = f.split("/");
     if (parts.length === depth + 1 && f.startsWith(prefix ? prefix + "/" : "")) {
       out.push({ name: parts[depth], path: f, is_dir: false, children: [] });
@@ -117,6 +118,16 @@ export const mockApi = {
   absolutePath: async (path: string) => `C:\\Users\\you\\Documents\\Jotsy\\${path.replace(/\//g, "\\")}`,
   revealInExplorer: async (_path: string) => {},
   pickOpenFile: async () => null as string | null,
+  /** A browser never tells where a file lives, so a dropped note gets a made-up folder. */
+  droppedNotes: async (dropped: File[]) => {
+    const paths: string[] = [];
+    for (const f of dropped) {
+      const path = `ext:C:\\Dropped\\${f.name}`;
+      files.set(path, await f.text());
+      paths.push(path);
+    }
+    return paths;
+  },
   pickSavePath: async (_suggested: string) => null as string | null,
   deleteEntry: async (path: string) => {
     files.delete(path);
@@ -127,6 +138,7 @@ export const mockApi = {
     const q = query.toLowerCase();
     const hits: SearchHit[] = [];
     for (const [path, text] of files) {
+      if (path.startsWith("ext:")) continue;
       text.split("\n").forEach((line, i) => {
         if (line.toLowerCase().includes(q)) hits.push({ path, line: i + 1, text: line.trim() });
       });

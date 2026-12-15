@@ -3,7 +3,7 @@
 //! Paths crossing the IPC boundary are either
 //! - vault-relative with forward slashes (`Cupidus/Layout/Notes.md`), or
 //! - `ext:<absolute path>` for files outside the vault that the user picked
-//!   in an Open / Save dialog during this session.
+//!   in an Open / Save dialog, or dropped on a window, during this session.
 //! The frontend can never reach an arbitrary absolute path on its own.
 
 use serde::Serialize;
@@ -25,7 +25,7 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", 
 
 pub struct VaultState {
     root: Mutex<Option<PathBuf>>,
-    /// Absolute paths outside the vault the user granted via a file dialog.
+    /// Absolute paths outside the vault the user granted via a file dialog or a drop.
     allowed: Mutex<HashSet<PathBuf>>,
 }
 
@@ -606,6 +606,13 @@ pub async fn pick_open_file(app: AppHandle, state: State<'_, VaultState>) -> Cmd
         Some(abs) => Ok(Some(to_id(&r, &state, &abs)?)),
         None => Ok(None),
     }
+}
+
+/// Path ids for the notes among files dropped on a window. Anything else is left out.
+#[cfg(windows)]
+pub fn dropped_notes(app: &AppHandle, state: &State<VaultState>, files: Vec<PathBuf>) -> CmdResult<Vec<String>> {
+    let r = root(app, state)?;
+    files.iter().filter(|p| is_note(p) && p.is_file()).map(|p| to_id(&r, state, p)).collect()
 }
 
 /// Shows the Save As dialog. Returns a path id, or None if cancelled.
