@@ -195,7 +195,13 @@ type MarkKind = "strong" | "em" | "strongem" | "s" | "code" | "hl" | "comment" |
 /** A cell's inline Markdown as a tree: runs of visible text and the marks around them. */
 export type InlineNode =
   | { type: "text"; text: string; /** Where text[0] sits in the cell's Markdown. */ from: number }
+  /** A line break inside the cell, written as <br> (a table row is one line in the file). */
+  | { type: "br"; from: number }
   | { type: "mark"; kind: MarkKind; open: string; close: string; color?: string; children: InlineNode[] };
+
+/** A line break in a cell's Markdown. */
+export const BR = "<br>";
+const BR_RE = /^<br\s*\/?>/i;
 
 /** Paired marks, longest first so "***" isn't read as "**" + "*". */
 const PAIRS: [string, MarkKind][] = [
@@ -239,6 +245,15 @@ export function parseInline(raw: string, base = 0): InlineNode[] {
   };
   let i = 0;
   while (i < raw.length) {
+    if (raw[i] === "<") {
+      const m = BR_RE.exec(raw.slice(i));
+      if (m) {
+        flush();
+        out.push({ type: "br", from: base + i });
+        i += m[0].length;
+        continue;
+      }
+    }
     if (raw[i] === "`") {
       const j = raw.indexOf("`", i + 1);
       if (j > i + 1) {
@@ -303,6 +318,10 @@ export function visibleText(nodes: InlineNode[]): { text: string; map: number[] 
       if (n.type === "text") {
         text += n.text;
         for (let k = 0; k < n.text.length; k++) map.push(n.from + k);
+      } else if (n.type === "br") {
+        // Shown as one "\n" character, mapped onto the start of its <br>.
+        text += "\n";
+        map.push(n.from);
       } else walk(n.children);
     }
   };
@@ -351,6 +370,8 @@ function nodesHtml(nodes: InlineNode[]): string {
   return nodes
     .map((n) => {
       if (n.type === "text") return esc(n.text);
+      // A newline in the text (cells keep white space), so offsets count it as one character.
+      if (n.type === "br") return "\n";
       let [open, close] = TAGS[n.kind];
       if (n.kind === "hl" && n.color) open = `<span class="cm-hl cm-hl-${n.color}"`;
       let inner = nodesHtml(n.children);
@@ -363,7 +384,10 @@ function nodesHtml(nodes: InlineNode[]): string {
 
 /** A cell's Markdown as HTML: formatting shown, marks hidden (kept as data-open / data-close). */
 export function renderInline(raw: string): string {
-  return nodesHtml(parseInline(raw));
+  const nodes = parseInline(raw);
+  // A break at the very end shows no new line on its own: a display-only <br> makes room for it.
+  const tail = nodes.at(-1)?.type === "br" ? '<br class="cm-cell-tail">' : "";
+  return nodesHtml(nodes) + tail;
 }
 
 // ---------- Blocks of cells (copy and paste) ----------

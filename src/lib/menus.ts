@@ -215,6 +215,10 @@ function tableMenu(t: TableTarget, clipboard: ClipboardContents): MenuEntry[] {
           },
         ]
       : [];
+  const blockFormat: MenuItem[] =
+    t.block && !t.editing
+      ? [{ label: "Clear formatting", icon: Eraser, action: () => t.formatBlockCells(clearFormatting) }]
+      : [];
   // Text selected in the cell: Search and Format, as for text in the note. Paragraph and
   // Insert can't apply inside a cell, so they show greyed out.
   const selected = t.editing && t.selectedText.trim() ? t.selectedText.trim() : "";
@@ -237,6 +241,7 @@ function tableMenu(t: TableTarget, clipboard: ClipboardContents): MenuEntry[] {
   return groups(
     ...formatting,
     clip,
+    blockFormat,
     [
       { label: "Row", icon: Table, submenu: rowItems },
       { label: "Column", icon: Table, submenu: columnItems },

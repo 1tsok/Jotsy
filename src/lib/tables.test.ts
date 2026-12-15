@@ -139,6 +139,16 @@ describe("cell markup", () => {
     expect(toRawStart(map, text.length, raw.length)).toBe(raw.length);
   });
 
+  it("shows <br> as a line break counted as one character", () => {
+    const raw = "one<br>**two**<br/>";
+    const { text, map } = visibleText(parseInline(raw));
+    expect(text).toBe("one\ntwo\n");
+    expect(map[3]).toBe(3);
+    expect(toRawStart(map, 4, raw.length)).toBe(9);
+    expect(renderInline("a<br>b")).toBe("a\nb");
+    expect(renderInline("a<br>")).toBe('a\n<br class="cm-cell-tail">');
+  });
+
   it("reads nested and unclosed marks", () => {
     expect(plainText("***both*** **open")).toBe("both **open");
     expect(plainText("snake_case_name")).toBe("snake_case_name");

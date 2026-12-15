@@ -16,6 +16,7 @@ import {
   duplicateRow,
   insertColumn,
   insertRow,
+  BR,
   cellsToTsv,
   moveColumn,
   moveRow,
@@ -146,15 +147,20 @@ function placeCaret(el: HTMLElement, at: Caret, to?: number) {
 function cellMarkdown(el: Node): string {
   let s = "";
   el.childNodes.forEach((n) => {
-    if (n.nodeType === Node.TEXT_NODE) s += n.textContent ?? "";
+    // Line breaks are written as <br>: a table row is one line in the file.
+    if (n.nodeType === Node.TEXT_NODE) s += (n.textContent ?? "").replace(/\r?\n/g, BR);
     else if (n instanceof HTMLElement) {
+      if (n.tagName === "BR") {
+        if (!n.classList.contains("cm-cell-tail")) s += BR;
+        return;
+      }
       const inner = cellMarkdown(n);
       if (n.dataset.open !== undefined) {
         if (inner) s += n.dataset.open + inner + (n.dataset.close ?? "");
       } else s += inner;
     }
   });
-  return s.replace(/\r?\n/g, " ");
+  return s;
 }
 
 type Command = (view: EditorView) => boolean;
@@ -255,7 +261,9 @@ class TableView {
     b.className = cls;
     b.title = label;
     b.setAttribute("aria-label", label);
-    b.textContent = "+";
+    // An SVG plus sits exactly in the middle; a "+" glyph sits wherever the font puts it.
+    b.innerHTML =
+      '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1v8M1 5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
     b.addEventListener("mousedown", (e) => e.preventDefault());
     b.addEventListener("click", (e) => {
       e.preventDefault();
@@ -453,6 +461,43 @@ class TableView {
     this.commit(setCell(this.model, Number(cell.dataset.row), Number(cell.dataset.col), out));
   }
 
+  /** Puts a line break (<br> in the file) in place of the cell's selection. */
+  private insertBreak(cell: HTMLElement) {
+    const sel = caretOffset(cell);
+    if (!sel) return;
+    const raw = cell.dataset.raw ?? "";
+    const { map } = visibleText(parseInline(raw));
+    const from = toRawStart(map, sel.start, raw.length);
+    const to = sel.end > sel.start ? toRawEnd(map, sel.end) : from;
+    const out = raw.slice(0, from) + BR + raw.slice(to);
+    cell.dataset.raw = out;
+    cell.innerHTML = renderInline(out);
+    placeCaret(cell, sel.start + 1);
+    this.commit(setCell(this.model, Number(cell.dataset.row), Number(cell.dataset.col), out));
+  }
+
+  /** Whether the caret is on the cell's first (or last) line, going by its visual position. */
+  private onFirstLine(cell: HTMLElement): boolean {
+    return this.caretLine(cell, -1);
+  }
+  private onLastLine(cell: HTMLElement): boolean {
+    return this.caretLine(cell, 1);
+  }
+  private caretLine(cell: HTMLElement, dir: -1 | 1): boolean {
+    const text = cell.textContent ?? "";
+    const o = caretOffset(cell);
+    if (!o) return true;
+    // No line break on that side and the text doesn't wrap: certainly the edge line.
+    const side = dir < 0 ? text.slice(0, o.start) : text.slice(o.end);
+    const sel = getSelection();
+    const caret = sel?.rangeCount ? sel.getRangeAt(0).getClientRects()[0] : undefined;
+    if (!caret) return !side.includes("\n");
+    const box = cell.getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(cell).paddingTop) || 0;
+    const lineH = caret.height || 20;
+    return dir < 0 ? caret.top - box.top - pad < lineH / 2 : box.bottom - pad - caret.bottom < lineH / 2;
+  }
+
   // ----- A block of selected cells -----
 
   private pos(cell: HTMLElement): Pos {
@@ -571,6 +616,25 @@ class TableView {
     this.showBlock();
   }
 
+  /** Runs a formatting command over the whole text of each cell in the selected block. */
+  formatBlockCells(cmd: Command) {
+    const r = this.rect();
+    if (!r) return;
+    let m = this.model;
+    for (let row = r.top; row <= r.bottom; row++)
+      for (let col = r.left; col <= r.right; col++) {
+        const raw = m.rows[row]?.[col] ?? "";
+        if (!raw) continue;
+        const scratch = new EditorView({ state: EditorState.create({ doc: raw, selection: EditorSelection.range(0, raw.length) }) });
+        cmd(scratch);
+        const out = scratch.state.doc.toString();
+        scratch.destroy();
+        if (out !== raw) m = setCell(m, row, col, out);
+      }
+    if (m !== this.model) this.commit(m);
+    this.showBlock();
+  }
+
   /**
    * Pastes cells from tab-separated text at the selected block (or the cell being edited),
    * adding rows and columns as needed. One value pasted into a block fills all of it.
@@ -668,7 +732,13 @@ class TableView {
       const o = caretOffset(cell);
       const n = cell.textContent?.length ?? 0;
       const atEdge =
-        e.key === "ArrowUp" || e.key === "ArrowDown" || (e.key === "ArrowLeft" ? o?.start === 0 : o?.end === n);
+        e.key === "ArrowUp"
+          ? this.onFirstLine(cell)
+          : e.key === "ArrowDown"
+            ? this.onLastLine(cell)
+            : e.key === "ArrowLeft"
+              ? o?.start === 0
+              : o?.end === n;
       if (atEdge) {
         const [dr, dc] = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key]!;
         const next = { row: row + dr, col: col + dc };
@@ -696,21 +766,24 @@ class TableView {
         return;
       case "Enter":
         done();
-        if (row < rows - 1) this.focusCell(row + 1, col, "end");
+        // Shift+Enter breaks the line inside the cell; the row grows taller.
+        if (e.shiftKey) this.insertBreak(cell);
+        else if (row < rows - 1) this.focusCell(row + 1, col, "end");
         else this.commit(insertRow(this.model, rows), { row: rows, col });
         return;
       case "Escape":
         done();
         this.leave("down");
         return;
+      // In a cell of several lines the arrows walk its lines first.
       case "ArrowUp":
-        if (e.shiftKey) return;
+        if (e.shiftKey || !this.onFirstLine(cell)) return;
         done();
         if (row > 0) this.focusCell(row - 1, col, "end");
         else this.leave("up");
         return;
       case "ArrowDown":
-        if (e.shiftKey) return;
+        if (e.shiftKey || !this.onLastLine(cell)) return;
         done();
         if (row < rows - 1) this.focusCell(row + 1, col, "end");
         else this.leave("down");
@@ -834,6 +907,7 @@ class TableView {
       block,
       copyBlock: () => (onBlock(() => this.copyBlock()) as string | null) ?? "",
       clearBlockCells: () => onBlock(() => this.clearBlockCells()),
+      formatBlockCells: (cmd) => onBlock(() => this.formatBlockCells(cmd)),
       pasteBlock: (t) => onBlock(() => this.pasteBlock(t, { row, col })),
     };
   }
@@ -867,6 +941,8 @@ export interface TableTarget {
   /** Copies the block (see copyBlock) and returns its tab-separated text. */
   copyBlock(): string;
   clearBlockCells(): void;
+  /** Runs a formatting command over all the text of each cell in the selected block. */
+  formatBlockCells(cmd: Command): void;
   pasteBlock(text: string): void;
   /** Puts text in place of the cell's selection as it was when the menu opened. */
   replaceSelection(text: string): void;
