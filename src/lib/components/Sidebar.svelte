@@ -4,7 +4,7 @@
   import { SquarePen, FolderPlus, ArrowDownAZ, ArrowUpAZ, ChevronsDownUp, ChevronsUpDown, GalleryVertical } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { FileText, Folder } from "@lucide/svelte";
-  import { baseName, displayName } from "$lib/api";
+  import { api, baseName, displayName } from "$lib/api";
   import { emptyAreaMenu } from "$lib/menus";
   import TreeNode from "./TreeNode.svelte";
 
@@ -215,7 +215,20 @@
       <circle cx="146" cy="52" r="20" fill="var(--accent)" />
     </svg>
     <span class="app-name">Jotsy</span>
-    <span class="version" title="Jotsy version">{__APP_VERSION__}</span>
+    {#if app.update}
+      {@const { version, url } = app.update}
+      <button
+        class="version update"
+        role="link"
+        title="Jotsy {version} is available"
+        aria-label="Jotsy {__APP_VERSION__}, {version} is available"
+        onclick={() => void api.openUrl(url).catch((e) => app.fail(e))}
+      >
+        <span class="update-dot"></span><span class="update-text">{__APP_VERSION__}</span>
+      </button>
+    {:else}
+      <span class="version" title="Jotsy version">{__APP_VERSION__}</span>
+    {/if}
   </footer>
 </aside>
 
@@ -358,5 +371,27 @@
     font-size: var(--fs-small);
     color: color-mix(in srgb, var(--text-3) 70%, transparent);
     font-variant-numeric: tabular-nums;
+  }
+  /* A newer release exists: the version links to its page. */
+  .version.update {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .version.update:hover {
+    color: var(--text-1);
+  }
+  .version.update:hover .update-text {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .update-dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--accent);
   }
 </style>

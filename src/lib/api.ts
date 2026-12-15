@@ -4,6 +4,7 @@
 
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { mockApi } from "./mock";
+import { fetchLatestRelease } from "./updates";
 
 export interface Entry {
   name: string;
@@ -47,6 +48,8 @@ const tauriApi = {
   trashAttachments: (names: string[]) => invoke<void>("trash_attachments", { names }),
   /** Opens a web link in the default browser. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** The newest release on GitHub; null when it can't be told. */
+  latestRelease: fetchLatestRelease,
   /** URL the webview loads an attachment from, given the folder from vaultInfo. */
   attachmentUrl: (dir: string, name: string) => convertFileSrc(`${dir}\\${name}`),
 };

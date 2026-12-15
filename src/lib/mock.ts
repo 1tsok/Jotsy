@@ -2,6 +2,7 @@
 // Mirrors the Rust commands closely enough to exercise the whole interface.
 
 import type { Entry, SearchHit } from "./api";
+import type { Release } from "./updates";
 
 const files = new Map<string, string>([
   ["Cupidus/Layout/Notes.md", "`030`\n~~Cupidus lower and back by 50%~~\n~~Crystal further left~~\n\n`050`\nIdle on Allure\nShe levitates\n\n`060`\nDim the body\nStart move A\n"],
@@ -59,6 +60,7 @@ export const mockApi = {
   },
   revealAttachment: async (_name: string) => {},
   openUrl: async (url: string) => void window.open(url, "_blank", "noopener"),
+  latestRelease: async () => null as Release | null,
   unusedAttachments: async () => {
     const text = [...files.values()].join("\n");
     return [...images.keys()].filter((n) => !text.includes(n));

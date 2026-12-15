@@ -21,6 +21,7 @@ import { loadAttachments } from "./attachments";
 import { setLanguagePicker } from "./codelang";
 import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
+import { isNewer, type Release } from "./updates";
 
 export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
@@ -118,6 +119,8 @@ class AppStore {
   ctx = $state<ContextMenuState | null>(null);
   modal = $state<Modal | null>(null);
   theme = $state<Theme>((localStorage.getItem("jotsy.theme") as Theme) || "system");
+  /** A release newer than the running version; null when there is none or the check failed. */
+  update = $state<Release | null>(null);
 
   // Not reactive: editor documents and pending saves live outside Svelte.
   private docs = new Map<string, Doc>();
@@ -139,6 +142,7 @@ class AppStore {
     setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("focus", () => this.reloadFromDisk());
+    void this.checkForUpdate();
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
     await this.refreshTree();
@@ -159,6 +163,12 @@ class AppStore {
         this.saveSessionSoon();
       });
     });
+  }
+
+  /** Asks GitHub once per start. A failure (offline, rate limit) just leaves the plain version. */
+  async checkForUpdate() {
+    const latest = await api.latestRelease().catch(() => null);
+    this.update = latest && isNewer(latest.version, __APP_VERSION__) ? latest : null;
   }
 
   // ---------- Session ----------
