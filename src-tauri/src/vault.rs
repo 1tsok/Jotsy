@@ -3,7 +3,7 @@
 //! Paths crossing the IPC boundary are either
 //! - vault-relative with forward slashes (`Cupidus/Layout/Notes.md`), or
 //! - `ext:<absolute path>` for files outside the vault that the user picked
-//!   in an Open / Save dialog, or dropped on a window, during this session.
+//!   in an Open / Save dialog during this session.
 //! The frontend can never reach an arbitrary absolute path on its own.
 
 use serde::Serialize;
@@ -25,7 +25,7 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", 
 
 pub struct VaultState {
     root: Mutex<Option<PathBuf>>,
-    /// Absolute paths outside the vault the user granted via a file dialog or a drop.
+    /// Absolute paths outside the vault the user granted via a file dialog.
     allowed: Mutex<HashSet<PathBuf>>,
 }
 
@@ -608,11 +608,41 @@ pub async fn pick_open_file(app: AppHandle, state: State<'_, VaultState>) -> Cmd
     }
 }
 
-/// Path ids for the notes among files dropped on a window. Anything else is left out.
+/// Copies the notes among files dropped on a window into vault folder `dir`, as `Notes 2.md` if
+/// the name is taken. A note already in the vault is left where it is. Returns the notes' paths,
+/// and the first failure: one bad file doesn't stop the rest.
 #[cfg(windows)]
-pub fn dropped_notes(app: &AppHandle, state: &State<VaultState>, files: Vec<PathBuf>) -> CmdResult<Vec<String>> {
+pub fn import_dropped(
+    app: &AppHandle,
+    state: &State<VaultState>,
+    files: &[PathBuf],
+    dir: &str,
+) -> CmdResult<(Vec<String>, Option<String>)> {
     let r = root(app, state)?;
-    files.iter().filter(|p| is_note(p) && p.is_file()).map(|p| to_id(&r, state, p)).collect()
+    let dest = resolve_rel(&r, dir)?;
+    let mut paths = Vec::new();
+    let mut failed = None;
+    for from in files.iter().filter(|p| is_note(p) && p.is_file()) {
+        match import_note(&r, from, &dest) {
+            Ok(path) => paths.push(path),
+            Err(e) => failed = failed.or(Some(e)),
+        }
+    }
+    Ok((paths, failed))
+}
+
+#[cfg(windows)]
+fn import_note(root: &Path, from: &Path, dest: &Path) -> CmdResult<String> {
+    if let Some(rel) = strip_root(root, from) {
+        return Ok(rel.to_string_lossy().replace('\\', "/"));
+    }
+    let stem = from.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = from.extension().map(|e| e.to_string_lossy());
+    let to = unique_path(dest, &stem, ext.as_deref(), 1);
+    // Contents only: a read-only original still gives a note that can be edited.
+    let mut source = fs::File::open(from).map_err(err)?;
+    write_new_file(&to, |mut file| std::io::copy(&mut source, &mut file).map(|_| ()).map_err(err))?;
+    Ok(to_rel(root, &to))
 }
 
 /// Shows the Save As dialog. Returns a path id, or None if cancelled.

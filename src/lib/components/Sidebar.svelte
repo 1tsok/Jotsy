@@ -151,7 +151,7 @@
 
     <div
       class="list"
-      class:drop-root={app.drag?.target === ""}
+      class:drop-root={app.dropTarget === ""}
       role="tree"
       tabindex="-1"
       oncontextmenu={onTreeContextMenu}

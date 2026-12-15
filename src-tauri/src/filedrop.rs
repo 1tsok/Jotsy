@@ -1,4 +1,4 @@
-//! Files dropped from Explorer.
+//! Files dropped from Explorer: notes among them are copied into the vault.
 //!
 //! A page only sees a dropped file's name and contents, never its path, and Tauri's own drop
 //! handler would turn off the HTML drag and drop Jotsy uses everywhere else. So the page posts
@@ -6,10 +6,10 @@
 //! `postMessageWithAdditionalObjects`), and WebView2 tells the host where each one lives. A page
 //! can't make up such an object for a path of its choice: only a real drop or file dialog can.
 //!
-//! Request: the string `{"droppedFiles":<id>}` plus the files. It has to be a string: Tauri's own
+//! Request: the string `{"droppedFiles":<id>,"dir":"<vault folder>"}` plus the files. It has to be a string: Tauri's own
 //! listener fails on anything else, and WebView2 then skips the listeners after it. Tauri can't
 //! read it as a command either and says so in the devtools console, which is harmless. Reply, to the same window:
-//! `{ "droppedFiles": <id>, "paths": [<path id>, …] }` or `{ "droppedFiles": <id>, "error": "…" }`.
+//! `{ "droppedFiles": <id>, "paths": [<vault path>, …], "error": "…" or null }`.
 
 use tauri::Wry;
 use tauri::plugin::{Builder, TauriPlugin};
@@ -45,11 +45,12 @@ mod windows_impl {
         webview.with_webview(move |platform| {
             let handler = WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
                 let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
-                let Some(id) = request_id(&args)? else { return Ok(()) };
-                let reply = match files(&args).map_err(|e| e.to_string()).and_then(|f| note_ids(&app, f)) {
-                    Ok(paths) => json!({ "droppedFiles": id, "paths": paths }),
-                    Err(error) => json!({ "droppedFiles": id, "error": error }),
-                };
+                let Some((id, dir)) = request(&args)? else { return Ok(()) };
+                let (paths, error) = files(&args)
+                    .map_err(|e| e.to_string())
+                    .and_then(|f| import(&app, &f, &dir))
+                    .unwrap_or_else(|e| (Vec::new(), Some(e)));
+                let reply = json!({ "droppedFiles": id, "paths": paths, "error": error });
                 unsafe { sender.PostWebMessageAsJson(&HSTRING::from(reply.to_string())) }
             }));
             let mut token = 0;
@@ -62,12 +63,16 @@ mod windows_impl {
         })
     }
 
-    fn note_ids(app: &AppHandle, files: Vec<PathBuf>) -> std::result::Result<Vec<String>, String> {
-        vault::dropped_notes(app, &app.state(), files)
+    fn import(
+        app: &AppHandle,
+        files: &[PathBuf],
+        dir: &str,
+    ) -> std::result::Result<(Vec<String>, Option<String>), String> {
+        vault::import_dropped(app, &app.state(), files, dir)
     }
 
-    /// The id in a drop request; None for Tauri's own messages, which come through here too.
-    fn request_id(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Result<Option<u64>> {
+    /// The id and folder in a drop request; None for Tauri's own messages, which come through here too.
+    fn request(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Result<Option<(u64, String)>> {
         let mut text = PWSTR::null();
         unsafe { args.TryGetWebMessageAsString(&mut text)? };
         let text = take_pwstr(text);
@@ -75,7 +80,8 @@ mod windows_impl {
             return Ok(None);
         }
         let request: Value = serde_json::from_str(&text).unwrap_or_default();
-        Ok(request["droppedFiles"].as_u64())
+        let dir = request["dir"].as_str().unwrap_or_default().to_string();
+        Ok(request["droppedFiles"].as_u64().map(|id| (id, dir)))
     }
 
     /// Where the files sent along with a message live on disk.

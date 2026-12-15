@@ -13,6 +13,7 @@ import {
   copyText,
   type Entry,
   type SearchHit,
+  type DropResult,
 } from "./api";
 import { createState, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
@@ -74,6 +75,8 @@ class AppStore {
   multiSelected = $state<string[]>([]);
   /** A sidebar drag in progress: what is dragged, where the pointer is, and the folder it would land in. */
   drag = $state<{ paths: string[]; x: number; y: number; target: string | null } | null>(null);
+  /** Folder that files dragged in from Explorer would be copied to; null when there is no such drag. */
+  private fileTarget = $state<string | null>(null);
   private expandTimer: ReturnType<typeof setTimeout> | undefined;
   renamingPath = $state<string | null>(null);
   sortAsc = $state(true);
@@ -534,14 +537,30 @@ class AppStore {
     return list.some((p) => parentDir(p) !== dest);
   }
 
+  /** The folder to highlight: where the current drag would land. */
+  get dropTarget(): string | null {
+    return this.drag ? this.drag.target : this.fileTarget;
+  }
+
   /** Updates the drop target while dragging; hovering a closed folder opens it after a moment. */
   setDropTarget(target: string | null) {
     if (!this.drag || this.drag.target === target) return;
     this.drag.target = target;
+    this.expandSoon(target);
+  }
+
+  /** The same for files dragged in from Explorer; null once they leave or are dropped. */
+  setFileTarget(target: string | null) {
+    if (this.fileTarget === target) return;
+    this.fileTarget = target;
+    this.expandSoon(target);
+  }
+
+  private expandSoon(target: string | null) {
     clearTimeout(this.expandTimer);
     if (target && !this.expanded[target]) {
       this.expandTimer = setTimeout(() => {
-        if (this.drag?.target === target) this.expanded[target] = true;
+        if (this.dropTarget === target) this.expanded[target] = true;
       }, 700);
     }
   }
@@ -670,12 +689,23 @@ class AppStore {
     }
   }
 
-  /** Opens notes dropped on the window, each in its own tab; the last one ends up active. */
-  async openDropped(paths: string[]) {
+  /** Vault folder a file dropped on `el` is copied to: the tree row's folder, else the root. */
+  fileDropDir(el: Element | null): string {
+    const path = el?.closest<HTMLElement>(".sidebar .row")?.dataset.path;
+    if (!path) return "";
+    return this.find(path)?.is_dir ? path : parentDir(path);
+  }
+
+  /** Shows notes dropped on the window, each in its own tab; the last one ends up active. */
+  async openDropped({ paths, error }: DropResult) {
     this.menuOpen = this.settingsOpen = this.shortcutsOpen = false;
     this.ctx = null;
-    if (paths.some((p) => !isExternal(p))) await this.refreshTree();
-    for (const path of paths) await this.open(path, { newTab: true });
+    if (paths.length) await this.refreshTree();
+    for (const path of paths) {
+      this.revealParents(path);
+      await this.open(path, { newTab: true });
+    }
+    if (error) this.fail(error);
   }
 
   async saveAs() {

@@ -19,6 +19,12 @@ export interface SearchHit {
   text: string;
 }
 
+/** What came of a drop: the notes to open, and why any of the files couldn't be copied. */
+export interface DropResult {
+  paths: string[];
+  error?: string;
+}
+
 /** True inside the Tauri app; false in a plain browser preview. */
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -30,10 +36,11 @@ interface WebViewHost extends EventTarget {
 let lastDrop = 0;
 
 /**
- * Path ids of notes dropped on the window. A page can't see where a file lives, so the files
- * themselves go to the app, which can (src-tauri/src/filedrop.rs).
+ * Copies notes dropped on the window into vault folder `dir` ("" is the root); one already in
+ * the vault stays where it is. A page can't see where a file lives, so the files themselves go
+ * to the app, which can (src-tauri/src/filedrop.rs).
  */
-function droppedNotes(files: File[]): Promise<string[]> {
+function droppedNotes(files: File[], dir: string): Promise<DropResult> {
   const host = (window as unknown as { chrome: { webview: WebViewHost } }).chrome.webview;
   const id = ++lastDrop;
   return new Promise((resolve, reject) => {
@@ -41,12 +48,11 @@ function droppedNotes(files: File[]): Promise<string[]> {
       const reply = (e as MessageEvent).data;
       if (reply?.droppedFiles !== id) return;
       host.removeEventListener("message", onReply);
-      if (reply.error) reject(new Error(reply.error));
-      else resolve(reply.paths);
+      resolve(reply);
     };
     host.addEventListener("message", onReply);
     try {
-      host.postMessageWithAdditionalObjects(JSON.stringify({ droppedFiles: id }), files);
+      host.postMessageWithAdditionalObjects(JSON.stringify({ droppedFiles: id, dir }), files);
     } catch (e) {
       host.removeEventListener("message", onReply);
       reject(e);

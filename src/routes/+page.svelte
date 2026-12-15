@@ -53,7 +53,9 @@
     window.addEventListener("contextmenu", noMenu);
     const unDrop = watchFileDrops({
       canDrop: () => !app.modal,
-      open: (paths) => void app.openDropped(paths),
+      dirAt: (el) => app.fileDropDir(el),
+      onTarget: (dir) => app.setFileTarget(dir),
+      open: (result) => void app.openDropped(result),
       onError: (e) => app.fail(e),
     });
     return () => {

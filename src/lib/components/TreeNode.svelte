@@ -134,7 +134,7 @@
 </script>
 
 <!-- A folder and its open children form one group, highlighted as a whole while it is the drop target. -->
-<div class="group" class:drop={entry.is_dir && app.drag?.target === entry.path}>
+<div class="group" class:drop={entry.is_dir && app.dropTarget === entry.path}>
 <div
   class="row"
   class:selected={app.isSelected(entry.path)}
