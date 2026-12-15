@@ -23,6 +23,8 @@ import { liveMarks, INDENT_PX, inInlineCode, CALLOUT_COLORS } from "./livemarks"
 import { videoPaste } from "./links";
 import { autoLanguage, wrapInCodeBlock } from "./codelang";
 import { calloutCompletion } from "./calloutcomplete";
+import { NEW_TABLE } from "./tablemodel";
+import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
 import { api } from "./api";
@@ -429,12 +431,17 @@ export function setParagraph(kind: ParagraphKind): Command {
 
 // ---------- Insert blocks ----------
 
-export type BlockKind = "callout" | "code" | "rule";
+// Ctrl+B / I / E in a table cell format it just like text in the note.
+setCellKeyCommands({ b: wrapWith("**"), i: wrapWith("*"), e: wrapWith("`") });
+
+export type BlockKind = "callout" | "code" | "rule" | "table";
 
 const BLOCKS: Record<BlockKind, { text: string; cursor: number }> = {
   callout: { text: "> [!note]\n> ", cursor: 12 },
   code: { text: "```\n\n```\n", cursor: 4 },
   rule: { text: "---\n", cursor: 4 },
+  // The cursor lands on the line under the table, so the table renders and a cell takes focus.
+  table: { text: NEW_TABLE + "\n", cursor: NEW_TABLE.length + 1 },
 };
 
 /**
@@ -636,8 +643,8 @@ const look = EditorView.theme({
   "&.cm-image-picked .cm-cursorLayer": { display: "none" },
   ".cm-image:hover .cm-image-handle, .cm-image-handle:active, .cm-image-selected .cm-image-handle": { opacity: "1" },
   ".cm-image-selected img": { outline: "2px solid var(--accent)", outlineOffset: "2px" },
-  // Touch screens have no hover: keep the handle visible there.
-  "@media (hover: none)": { ".cm-image-handle": { opacity: "1" } },
+  // Touch screens have no hover: keep the image handle and the table's + bars visible there.
+  "@media (hover: none)": { ".cm-image-handle, .cm-table-add-row, .cm-table-add-col": { opacity: "1" } },
   ".cm-image-missing": {
     lineHeight: "var(--lh-text)",
     padding: "2px 8px",
@@ -776,6 +783,87 @@ const look = EditorView.theme({
     transition: "color 120ms, border-color 120ms",
   },
   ".cm-code-lang:hover": { color: "var(--text-1)", borderColor: "var(--border-strong)" },
+
+  // Tables: cells edited in place. The + bars at the right and bottom show on hover.
+  ".cm-table-wrap": {
+    position: "relative",
+    // As wide as the table, so the + bars sit right at its edges.
+    width: "fit-content",
+    maxWidth: "100%",
+    boxSizing: "border-box",
+    margin: "6px 0",
+    paddingRight: "22px",
+    paddingBottom: "22px",
+  },
+  ".cm-table-scroll": { overflowX: "auto", maxWidth: "100%" },
+  ".cm-table": {
+    borderCollapse: "separate",
+    borderSpacing: "0",
+    border: "1px solid var(--border-strong)",
+    borderRadius: "6px",
+  },
+  ".cm-table th, .cm-table td": {
+    minWidth: "72px",
+    maxWidth: "360px",
+    // A row of empty cells keeps a full line's height (height is a minimum in tables).
+    height: "calc(1em * var(--lh-text) + 10px)",
+    boxSizing: "border-box",
+    padding: "5px 12px",
+    textAlign: "left",
+    verticalAlign: "top",
+    borderRight: "1px solid var(--border)",
+    borderBottom: "1px solid var(--border)",
+    outline: "none",
+    whiteSpace: "pre-wrap",
+    // Whole words stay whole: a narrow window scrolls the table sideways instead. (In a table
+    // cell even break-word lets the browser split words to shrink the column.)
+    overflowWrap: "normal",
+    wordBreak: "normal",
+    caretColor: "var(--text-1)",
+    cursor: "text",
+  },
+  ".cm-table tr > :last-child": { borderRight: "none" },
+  ".cm-table tbody tr:last-child > *": { borderBottom: "none" },
+  ".cm-table th": { fontWeight: "600", backgroundColor: "var(--chip)" },
+  ".cm-table thead tr > :first-child": { borderTopLeftRadius: "5px" },
+  ".cm-table thead tr > :last-child": { borderTopRightRadius: "5px" },
+  ".cm-table th:focus, .cm-table td:focus": { boxShadow: "inset 0 0 0 2px var(--accent)", borderRadius: "2px" },
+  // A block of selected cells: tinted, and no text selection or caret inside it.
+  ".cm-table .cm-cell-selected": { backgroundColor: "var(--selection)" },
+  ".cm-table-block .cm-table": { userSelect: "none" },
+  ".cm-table-block .cm-table th, .cm-table-block .cm-table td": { caretColor: "transparent" },
+  ".cm-table-code": {
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.9em",
+    padding: "1px 4px",
+    borderRadius: "4px",
+    backgroundColor: "var(--chip)",
+  },
+  ".cm-table-link": { color: "var(--code-function)", textDecoration: "underline", textUnderlineOffset: "2px" },
+  ".cm-table-add-row, .cm-table-add-col": {
+    position: "absolute",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: "0",
+    font: "inherit",
+    fontSize: "14px",
+    lineHeight: "1",
+    color: "var(--text-3)",
+    background: "transparent",
+    border: "1px dashed transparent",
+    borderRadius: "5px",
+    cursor: "pointer",
+    opacity: "0",
+    transition: "opacity 120ms, color 120ms, border-color 120ms, background-color 120ms",
+  },
+  ".cm-table-add-row": { left: "0", right: "22px", bottom: "2px", height: "16px" },
+  ".cm-table-add-col": { top: "0", bottom: "22px", right: "2px", width: "16px" },
+  ".cm-table-wrap:hover .cm-table-add-row, .cm-table-wrap:hover .cm-table-add-col, .cm-table-editing .cm-table-add-row, .cm-table-editing .cm-table-add-col": {
+    opacity: "1",
+    borderColor: "var(--border-strong)",
+  },
+  ".cm-table-add-row:hover, .cm-table-add-col:hover": { color: "var(--text-1)", backgroundColor: "var(--hover)" },
 
   // Horizontal rule
   ".cm-line.cm-hr": { position: "relative" },

@@ -24,6 +24,7 @@ import { HIGHLIGHT_COLORS, colorDot, type HighlightColor } from "./highlights";
 import { attachmentName, imageSrc } from "./attachments";
 import { LINK_RE, LinkWidget, VideoWidget, trimUrl, youtubeId } from "./links";
 import { CodeLangWidget, FENCE_RE, languageLabel } from "./codelang";
+import { TableWidget, isNestedTable, tableEvents, tableLines } from "./tables";
 
 // ---------- Focus tracking ----------
 
@@ -734,6 +735,19 @@ function build(state: EditorState): Built {
         return false;
       }
 
+      // A table renders as an editable table; its Markdown shows only while the cursor is on
+      // its lines (Edit as Markdown, or typing a new one), never in a quote or a list.
+      if (name === "Table") {
+        if (isNestedTable(node.node)) return;
+        const t = tableLines(doc, node.from, node.to);
+        const a = doc.lineAt(t.from).number;
+        const b = doc.lineAt(t.to).number;
+        for (let n = a; n <= b; n++) if (active.has(n)) return;
+        noInline.push([t.from, t.to]);
+        out.push(Decoration.replace({ widget: new TableWidget(doc.sliceString(t.from, t.to)), block: true }).range(t.from, t.to));
+        return false;
+      }
+
       if (name === "HorizontalRule") {
         const line = doc.lineAt(node.from);
         if (!active.has(line.number)) {
@@ -1312,6 +1326,7 @@ export const liveMarks: Extension = [
   selectedImage,
   previewField,
   imageKeys,
+  tableEvents,
   markKeys,
   keepMarkPairs,
   cursorAfterListMarker,

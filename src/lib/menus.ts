@@ -1,7 +1,7 @@
 // Builders for the right-click menus: sidebar (empty area, file, folder) and editor.
 
-import type { EditorView } from "@codemirror/view";
-import { EditorSelection } from "@codemirror/state";
+import type { Command, EditorView } from "@codemirror/view";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { selectAll } from "@codemirror/commands";
 import {
   Check,
@@ -59,6 +59,20 @@ import {
   TriangleExclamationPoint,
   Zap,
   Quote,
+  Table,
+  PanelTopClose,
+  PanelBottomClose,
+  PanelLeftClose,
+  PanelRightClose,
+  TextAlignStart,
+  TextAlignCenter,
+  TextAlignEnd,
+  ArrowUp,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowDownAZ,
+  ArrowUpZA,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
@@ -79,7 +93,194 @@ import {
   linkImagesWhenSaved,
 } from "./editor";
 import { deleteImage, openImageViewer, setImageWidth, CALLOUT_KINDS, CALLOUT_COLORS, calloutKind } from "./livemarks";
+import { focusTableAbove, tableTargetAt, type TableTarget } from "./tables";
 import type { MenuEntry, MenuItem } from "./menu";
+
+/** Groups of menu items with a divider between them; empty groups drop out. */
+function groups(...gs: MenuItem[][]): MenuEntry[] {
+  return gs.filter((g) => g.length).flatMap((g, i) => (i ? ["sep" as const, ...g] : g));
+}
+
+/**
+ * Menu for a right-clicked table: Row and Column submenus and sorting by the clicked column.
+ * In the cell being edited the clipboard items come first. Items that can't apply to the
+ * clicked cell (moving the first column left, anything but adding below the header) are left out.
+ */
+function tableMenu(t: TableTarget, clipboard: ClipboardContents): MenuEntry[] {
+  const body = t.row > 0;
+  const rowItems = groups(
+    [
+      ...(body ? [{ label: "Add row above", icon: PanelTopClose, action: () => t.insertRow(false) }] : []),
+      { label: "Add row below", icon: PanelBottomClose, action: () => t.insertRow(true) },
+    ],
+    [
+      ...(t.row > 1 ? [{ label: "Move row up", icon: ArrowUp, action: () => t.moveRow(-1) }] : []),
+      ...(body && t.row < t.rows - 1 ? [{ label: "Move row down", icon: ArrowDown, action: () => t.moveRow(1) }] : []),
+    ],
+    body
+      ? [
+          { label: "Duplicate row", icon: Copy, action: () => t.duplicateRow() },
+          { label: "Delete row", icon: Trash, danger: true, action: () => t.deleteRow() },
+        ]
+      : [],
+  );
+  const columnItems = groups(
+    [
+      { label: "Add column to the left", icon: PanelLeftClose, action: () => t.insertColumn(false) },
+      { label: "Add column to the right", icon: PanelRightClose, action: () => t.insertColumn(true) },
+    ],
+    [
+      ...(t.col > 0 ? [{ label: "Move column left", icon: ArrowLeft, action: () => t.moveColumn(-1) }] : []),
+      ...(t.col < t.cols - 1 ? [{ label: "Move column right", icon: ArrowRight, action: () => t.moveColumn(1) }] : []),
+    ],
+    [
+      { label: "Align left", icon: TextAlignStart, action: () => t.setAlign(null) },
+      { label: "Align center", icon: TextAlignCenter, action: () => t.setAlign("center") },
+      { label: "Align right", icon: TextAlignEnd, action: () => t.setAlign("right") },
+    ],
+    [
+      { label: "Duplicate column", icon: Copy, action: () => t.duplicateColumn() },
+      ...(t.cols > 1 ? [{ label: "Delete column", icon: Trash, danger: true, action: () => t.deleteColumn() }] : []),
+    ],
+  );
+  const clip: MenuItem[] = t.editing
+    ? [
+        {
+          label: "Cut",
+          icon: Scissors,
+          shortcut: "Ctrl+X",
+          disabled: !t.selectedText,
+          action: async () => {
+            const text = t.selectedText;
+            t.replaceSelection("");
+            await copyText(text).catch((e) => app.fail(e));
+          },
+        },
+        {
+          label: "Copy",
+          icon: Copy,
+          shortcut: "Ctrl+C",
+          disabled: !t.selectedText,
+          action: async () => {
+            t.restoreSelection();
+            await copyText(t.selectedText).catch((e) => app.fail(e));
+          },
+        },
+        {
+          label: "Paste",
+          icon: ClipboardPaste,
+          shortcut: "Ctrl+V",
+          disabled: clipboard.text === "",
+          action: async () => t.replaceSelection(await readClipboard()),
+        },
+        {
+          label: "Paste as plain text",
+          icon: ClipboardType,
+          shortcut: "Ctrl+Shift+V",
+          disabled: clipboard.text === "",
+          action: async () => t.replaceSelection(await readClipboard()),
+        },
+        { label: "Select all", icon: SquareDashedMousePointer, shortcut: "Ctrl+A", action: () => t.selectAll() },
+      ]
+    : t.block
+      ? [
+          {
+            label: "Cut",
+            icon: Scissors,
+            shortcut: "Ctrl+X",
+            action: async () => {
+              const tsv = t.copyBlock();
+              t.clearBlockCells();
+              await copyText(tsv).catch((e) => app.fail(e));
+            },
+          },
+          {
+            label: "Copy",
+            icon: Copy,
+            shortcut: "Ctrl+C",
+            action: async () => copyText(t.copyBlock()).catch((e) => app.fail(e)),
+          },
+          {
+            label: "Paste",
+            icon: ClipboardPaste,
+            shortcut: "Ctrl+V",
+            disabled: clipboard.text === "",
+            action: async () => t.pasteBlock(await readClipboard()),
+          },
+          {
+            label: "Clear cells",
+            icon: Eraser,
+            shortcut: "Del",
+            action: () => t.clearBlockCells(),
+          },
+        ]
+      : [];
+  // Text selected in the cell: Search and Format, as for text in the note. Paragraph and
+  // Insert can't apply inside a cell, so they show greyed out.
+  const selected = t.editing && t.selectedText.trim() ? t.selectedText.trim() : "";
+  const short = selected.length > 24 ? selected.slice(0, 24) + "…" : selected;
+  const hl = highlightAt(
+    EditorState.create({ doc: t.cellText, selection: EditorSelection.range(t.selection.start, t.selection.end) }),
+  );
+  const run = (cmd: Command) => () => t.format(cmd);
+  const formatting: MenuItem[][] = selected
+    ? [
+        [{ label: `Search for "${short}"`, icon: Search, action: () => app.searchFor(selected) }],
+        [
+          { label: "Format", icon: Brush, submenu: formatSubmenu(run, hl, false) },
+          { label: "Paragraph", icon: Pilcrow, disabled: true, submenu: [] },
+          { label: "Insert", icon: ListPlus, disabled: true, submenu: [] },
+        ],
+        [{ label: "Clear formatting", icon: Eraser, action: run(clearFormatting) }],
+      ]
+    : [];
+  return groups(
+    ...formatting,
+    clip,
+    [
+      { label: "Row", icon: Table, submenu: rowItems },
+      { label: "Column", icon: Table, submenu: columnItems },
+    ],
+    [
+      { label: "Sort by column (A to Z)", icon: ArrowDownAZ, action: () => t.sort(false) },
+      { label: "Sort by column (Z to A)", icon: ArrowUpZA, action: () => t.sort(true) },
+    ],
+    [{ label: "Delete table", icon: Trash, danger: true, action: () => t.deleteTable() }],
+  );
+}
+
+/**
+ * The Format submenu: inline marks and highlight colors. `run` applies a command where the
+ * menu was opened (the note, or a table cell); Toggle done only makes sense in the note.
+ */
+function formatSubmenu(
+  run: (cmd: Command) => () => void,
+  hl: ReturnType<typeof highlightAt>,
+  withDone: boolean,
+): MenuEntry[] {
+  return [
+    { label: "Bold", icon: LetterB, shortcut: "Ctrl+B", action: run(wrapWith("**")) },
+    { label: "Italic", icon: Italic, shortcut: "Ctrl+I", action: run(wrapWith("*")) },
+    { label: "Strikethrough", icon: Strikethrough, action: run(wrapWith("~~")) },
+    {
+      label: "Highlight",
+      icon: Highlighter,
+      submenu: [
+        { label: "Default", icon: Highlighter, checked: hl === "default", action: run(setHighlight(null)) },
+        ...HIGHLIGHT_COLORS.map((c) => ({
+          label: c.label,
+          swatch: `var(--swatch-${c.key})`,
+          checked: hl === c.key,
+          action: run(setHighlight(c.key)),
+        })),
+      ],
+    },
+    "sep",
+    { label: "Code", icon: Code, shortcut: "Ctrl+E", action: run(wrapWith("`")) },
+    { label: "Comment", icon: MessageSquare, action: run(wrapWith("%%")) },
+    ...(withDone ? ["sep" as const, { label: "Toggle done", icon: Check, shortcut: "Ctrl+D", action: run(toggleDone) }] : []),
+  ];
+}
 
 /** The menu's icon for each of the callout icons drawn in the editor (livemarks ICONS). */
 const CALLOUT_ICONS: Record<string, MenuItem["icon"]> = {
@@ -272,6 +473,8 @@ export function editorMenu(
 ): MenuEntry[] {
   const image = imageAt(e);
   if (image) return imageMenu(view, image);
+  const table = tableTargetAt(e);
+  if (table) return tableMenu(table, clipboard);
   const linkEl = linkElAt(e);
   const links = linkEl && linkMenu(view, linkEl);
   if (links) return links;
@@ -299,29 +502,7 @@ export function editorMenu(
     {
       label: "Format",
       icon: Brush,
-      submenu: [
-        { label: "Bold", icon: LetterB, shortcut: "Ctrl+B", action: run(wrapWith("**")) },
-        { label: "Italic", icon: Italic, shortcut: "Ctrl+I", action: run(wrapWith("*")) },
-        { label: "Strikethrough", icon: Strikethrough, action: run(wrapWith("~~")) },
-        {
-          label: "Highlight",
-          icon: Highlighter,
-          submenu: [
-            { label: "Default", icon: Highlighter, checked: hl === "default", action: run(setHighlight(null)) },
-            ...HIGHLIGHT_COLORS.map((c) => ({
-              label: c.label,
-              swatch: `var(--swatch-${c.key})`,
-              checked: hl === c.key,
-              action: run(setHighlight(c.key)),
-            })),
-          ],
-        },
-        "sep",
-        { label: "Code", icon: Code, shortcut: "Ctrl+E", action: run(wrapWith("`")) },
-        { label: "Comment", icon: MessageSquare, action: run(wrapWith("%%")) },
-        "sep",
-        { label: "Toggle done", icon: Check, shortcut: "Ctrl+D", action: run(toggleDone) },
-      ],
+      submenu: formatSubmenu(run, hl, true),
     },
     {
       label: "Paragraph",
@@ -363,6 +544,14 @@ export function editorMenu(
           : []),
         { label: "Callout", icon: Info, action: run(insertBlock("callout")) },
         { label: "Code block", icon: SquareCode, action: run(insertBlock("code")) },
+        {
+          label: "Table",
+          icon: Table,
+          action: () => {
+            insertBlock("table")(view);
+            focusTableAbove(view);
+          },
+        },
         { label: "Horizontal rule", icon: Minus, action: run(insertBlock("rule")) },
       ],
     },
@@ -432,6 +621,8 @@ export function editorMenu(
 export function placeCursorForMenu(view: EditorView, e: MouseEvent) {
   // Moving into an image's line would turn it back into raw text under the menu.
   if (imageAt(e)) return;
+  // Moving onto a table's lines would show its Markdown under the menu.
+  if ((e.target as HTMLElement | null)?.closest?.(".cm-table-wrap")) return;
   const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
   if (pos === null) return;
   const inSelection = view.state.selection.ranges.some((r) => !r.empty && pos >= r.from && pos <= r.to);

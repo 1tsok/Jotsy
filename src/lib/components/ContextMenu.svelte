@@ -45,13 +45,22 @@
     app.ctx = null;
   }
 
-  /** Fly out to the right of `row`, or to the left if there's no room. */
+  /**
+   * Fly out to the right of `row`, or to the left if there's no room. In a window too narrow
+   * for either, it goes on the roomier side and is pushed back inside the window, over the
+   * parent menu, so it is never cut off.
+   */
   function flyOut(row: HTMLElement, menu: HTMLElement) {
     const r = row.getBoundingClientRect();
     const s = menu.getBoundingClientRect();
-    const left = r.right + s.width + 4 > innerWidth ? r.left - s.width + 4 : r.right - 4;
+    const right = r.right - 4;
+    const left = r.left - s.width + 4;
+    const fitsRight = right + s.width <= innerWidth - 4;
+    const fitsLeft = left >= 4;
+    let x = fitsRight ? right : fitsLeft ? left : innerWidth - r.right > r.left ? right : left;
+    x = Math.max(4, Math.min(x, innerWidth - s.width - 4));
     const top = Math.max(4, Math.min(r.top - 4, innerHeight - s.height - 4));
-    return { left, top };
+    return { left: x, top };
   }
 
   async function showSub(i: number, row: HTMLElement) {
@@ -99,8 +108,8 @@
         class:danger={item.danger}
         disabled={item.disabled}
         class:open={openSub === i}
-        onmouseenter={(e) => (item.submenu ? showSub(i, e.currentTarget) : (openSub = openSub2 = null))}
-        onclick={(e) => (item.submenu ? showSub(i, e.currentTarget) : run(item))}
+        onmouseenter={(e) => (item.submenu && !item.disabled ? showSub(i, e.currentTarget) : (openSub = openSub2 = null))}
+        onclick={(e) => (item.submenu && !item.disabled ? showSub(i, e.currentTarget) : run(item))}
       >
         {@render lead(item)}
         <span class="label">{item.label}</span>
@@ -153,7 +162,12 @@
   .menu {
     position: fixed;
     z-index: 200;
-    min-width: 208px;
+    min-width: min(208px, calc(100vw - 8px));
+    /* Never larger than the window: a long menu scrolls instead of running off it. */
+    max-width: calc(100vw - 8px);
+    max-height: calc(100vh - 8px);
+    overflow-y: auto;
+    box-sizing: border-box;
     padding: var(--gap-1);
     background: var(--bg-popover);
     border: 1px solid var(--border-strong);
@@ -192,6 +206,9 @@
   }
   .label {
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .danger,
   .danger :global(svg) {
