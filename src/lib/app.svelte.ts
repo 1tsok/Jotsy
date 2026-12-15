@@ -287,9 +287,8 @@ class AppStore {
     for (let i = 1; i < parts.length; i++) this.expanded[parts.slice(0, i).join("/")] = true;
   }
 
-  /** Expands the active note's folders and scrolls its row into view. */
-  revealActive() {
-    const path = this.active;
+  /** Expands the folders of the active note (or of `path`) and scrolls its row into view. */
+  revealActive(path: string | null = this.active) {
     if (!path || isExternal(path)) return;
     this.revealParents(path);
     requestAnimationFrame(() =>
@@ -517,7 +516,10 @@ class AppStore {
   // ---------- Multi-selection and drag ----------
 
   isSelected(path: string): boolean {
-    return this.multiSelected.length > 1 ? this.multiSelected.includes(path) : this.selectedPath === path;
+    // A block of picked rows shows alone, so it's clear what Delete or a drag will act on.
+    if (this.multiSelected.length > 1) return this.multiSelected.includes(path);
+    // The notes of the active tabs stay highlighted, also while a folder is selected.
+    return path === this.selectedPath || path === this.active || path === this.splitPath;
   }
 
   /** The rows an action applies to: the Shift+click selection if `path` is in it, else just `path`. */
@@ -818,12 +820,18 @@ class AppStore {
     }
   }
 
+  /** Makes the sidebar follow a tab that just became active. */
+  private selectInTree(path: string) {
+    this.multiSelected = [];
+    this.selectedPath = isExternal(path) ? null : path;
+    if (this.autoReveal) this.revealActive(path);
+  }
+
   private activate(path: string) {
     // Keep the outgoing tab's latest state (undo history, cursor) before switching.
     if (this.active !== path) this.storeActive();
     this.active = path;
-    this.selectedPath = isExternal(path) ? null : path;
-    if (this.autoReveal) this.revealActive();
+    this.selectInTree(path);
     const st = this.docs.get(path)!.state;
     this.done = progress(st.doc.toString());
     const head = st.selection.main.head;
@@ -917,14 +925,16 @@ class AppStore {
         const at = i < 0 ? this.splitTabs.length : i + 1;
         this.splitTabs = [...this.splitTabs.slice(0, at), path, ...this.splitTabs.slice(at)];
       }
-      this.splitPath = path;
+      this.openSplitTab(path);
     } catch (e) {
       this.fail(e);
     }
   }
 
   openSplitTab(path: string) {
-    if (this.splitTabs.includes(path)) this.splitPath = path;
+    if (!this.splitTabs.includes(path)) return;
+    this.splitPath = path;
+    this.selectInTree(path);
   }
 
   /** Closes a split tab; closing the last one closes the pane. */
@@ -936,8 +946,9 @@ class AppStore {
     if (this.splitTabs.length === 0) {
       this.splitPath = null;
       this.splitView = null;
+      if (this.selectedPath === path && this.active) this.selectInTree(this.active);
     } else if (this.splitPath === path) {
-      this.splitPath = this.splitTabs[Math.min(i, this.splitTabs.length - 1)];
+      this.openSplitTab(this.splitTabs[Math.min(i, this.splitTabs.length - 1)]);
     }
     if (!this.tabs.includes(path)) {
       if (opts.save !== false) await this.flushOne(path);
