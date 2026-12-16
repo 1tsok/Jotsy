@@ -5,6 +5,8 @@
   import { cubicOut } from "svelte/easing";
   import { ExternalLink, Plus, X } from "@lucide/svelte";
   import { displayName, isExternal } from "$lib/api";
+  import { app } from "$lib/app.svelte";
+  import { tabMenu } from "$lib/menus";
 
   let {
     tabs,
@@ -94,6 +96,12 @@
     }, SLIDE_MS);
   }
 
+  function onContextMenu(e: MouseEvent, path: string) {
+    e.preventDefault();
+    app.menuOpen = false;
+    app.ctx = { x: e.clientX, y: e.clientY, items: tabMenu(path, () => onClose(path)) };
+  }
+
   function onMouseDown(e: MouseEvent, path: string) {
     // Middle click closes the tab, like in browsers.
     if (e.button === 1) {
@@ -118,6 +126,7 @@
       onclick={() => !suppressClick && onOpen(path)}
       onkeydown={(e) => e.key === "Enter" && onOpen(path)}
       onmousedown={(e) => onMouseDown(e, path)}
+      oncontextmenu={(e) => onContextMenu(e, path)}
     >
       {#if isExternal(path)}
         <span class="outside" role="img" aria-label="Outside the vault"><ExternalLink size={13} strokeWidth={1.75} /></span>

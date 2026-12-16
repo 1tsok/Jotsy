@@ -73,6 +73,7 @@ import {
   ArrowRight,
   ArrowDownAZ,
   ArrowUpZA,
+  X,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
 import { isCode } from "./codefile";
@@ -356,6 +357,17 @@ export function fileMenu(path: string): MenuEntry[] {
     "sep",
     { label: "Rename…", icon: Pencil, shortcut: hotkeys.key("rename"), action: () => void (app.renamingPath = path) },
     { label: "Delete", icon: Trash, danger: true, action: () => app.remove(path) },
+  ];
+}
+
+/** Menu for a tab. The only one a file outside the vault has, as the tree doesn't show it. */
+export function tabMenu(path: string, close: () => void): MenuEntry[] {
+  return [
+    { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
+    { label: "Copy path", icon: Clipboard, action: () => app.copyPath(path, true) },
+    "sep",
+    // The hotkey closes the main pane's active tab, whichever tab was clicked.
+    { label: "Close", icon: X, shortcut: path === app.active ? hotkeys.key("closeTab") : undefined, action: close },
   ];
 }
 
