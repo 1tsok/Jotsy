@@ -3,12 +3,13 @@
 //! Paths crossing the IPC boundary are either
 //! - vault-relative with forward slashes (`Cupidus/Layout/Notes.md`), or
 //! - `ext:<absolute path>` for files outside the vault that the user picked
-//!   in an Open / Save dialog during this session.
+//!   in an Open / Save dialog, now or in an earlier session that left them open.
 //! The frontend can never reach an arbitrary absolute path on its own.
 
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
@@ -17,6 +18,9 @@ use tauri_plugin_dialog::DialogExt;
 /// File extensions shown in the tree and searchable.
 const NOTE_EXTENSIONS: &[&str] = &["md", "txt", "markdown"];
 const EXT_PREFIX: &str = "ext:";
+/// In the app's data folder: the outside files picked so far, so their tabs can reopen after a
+/// restart. Only this side writes it; the frontend can drop files from it but never add one.
+const OUTSIDE_FILES: &str = "outside-files.json";
 /// Vault-root folder holding every pasted or inserted image. Hidden from the tree; notes link
 /// to its files by name alone (`![](20261210-143012-a1b2c3.png)`), so moving or renaming a
 /// note never breaks a link.
@@ -76,8 +80,26 @@ fn root(app: &AppHandle, state: &State<VaultState>) -> CmdResult<PathBuf> {
     }
     // The webview shows images straight from disk through the asset protocol, but only these.
     app.asset_protocol_scope().allow_directory(r.join(ATTACHMENTS), false).map_err(err)?;
+    if let Ok(file) = outside_files(app) {
+        state.allowed.lock().map_err(err)?.extend(read_outside(&file));
+    }
     *guard = Some(r.clone());
     Ok(r)
+}
+
+fn outside_files(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_local_data_dir().map_err(err)?.join(OUTSIDE_FILES))
+}
+
+fn read_outside(file: &Path) -> HashSet<PathBuf> {
+    fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn write_outside(file: &Path, paths: &HashSet<PathBuf>) -> CmdResult<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).map_err(err)?;
+    }
+    fs::write(file, serde_json::to_string(paths).map_err(err)?).map_err(err)
 }
 
 /// Writes a small sample project into a brand-new vault.
@@ -145,11 +167,18 @@ fn strip_root(root: &Path, abs: &Path) -> Option<PathBuf> {
 }
 
 /// Turns an absolute path into the id the frontend uses, granting access if it's outside the vault.
-fn to_id(root: &Path, state: &State<VaultState>, abs: &Path) -> CmdResult<String> {
+fn to_id(app: &AppHandle, root: &Path, state: &State<VaultState>, abs: &Path) -> CmdResult<String> {
     if let Some(rel) = strip_root(root, abs) {
         return Ok(rel.to_string_lossy().replace('\\', "/"));
     }
     state.allowed.lock().map_err(err)?.insert(abs.to_path_buf());
+    // If this can't be stored, the file still opens; only its tab won't come back after a restart.
+    if let Ok(file) = outside_files(app) {
+        let mut saved = read_outside(&file);
+        if saved.insert(abs.to_path_buf()) {
+            let _ = write_outside(&file, &saved);
+        }
+    }
     Ok(format!("{EXT_PREFIX}{}", abs.to_string_lossy()))
 }
 
@@ -408,7 +437,7 @@ pub fn reveal_attachment(app: AppHandle, state: State<VaultState>, name: String)
     reveal_in_explorer(app, state, format!("{ATTACHMENTS}/{name}"))
 }
 
-/// Attachment files no note in the vault mentions by name.
+/// Attachment files not mentioned by name in any note of the vault, or in an outside file that's open.
 /// Reads every note, and runs in the background too, so it stays off the main thread.
 #[tauri::command(async)]
 pub fn unused_attachments(app: AppHandle, state: State<VaultState>) -> CmdResult<Vec<String>> {
@@ -416,8 +445,10 @@ pub fn unused_attachments(app: AppHandle, state: State<VaultState>) -> CmdResult
     let Ok(items) = fs::read_dir(r.join(ATTACHMENTS)) else { return Ok(vec![]) };
     // Links are matched the way the editor resolves them: ignoring case (Windows file names do)
     // and with %XX escapes decoded, so `Shot.PNG` or `my%20shot.png` still count as links.
+    let outside: Vec<PathBuf> = state.allowed.lock().map_err(err)?.iter().cloned().collect();
     let texts: Vec<String> = all_notes(&r)
         .iter()
+        .chain(&outside)
         .filter_map(|p| fs::read_to_string(p).ok())
         .flat_map(|t| {
             let lower = t.to_lowercase();
@@ -604,7 +635,7 @@ pub async fn pick_open_file(app: AppHandle, state: State<'_, VaultState>) -> Cmd
         .set_directory(&r)
         .blocking_pick_file();
     match picked.and_then(|p| p.into_path().ok()) {
-        Some(abs) => Ok(Some(to_id(&r, &state, &abs)?)),
+        Some(abs) => Ok(Some(to_id(&app, &r, &state, &abs)?)),
         None => Ok(None),
     }
 }
@@ -646,6 +677,39 @@ fn import_note(root: &Path, from: &Path, dest: &Path) -> CmdResult<String> {
     Ok(to_rel(root, &to))
 }
 
+/// Puts a note opened from outside the vault into the vault root, as `Notes 2.md` if the name is
+/// taken. `content` is its text in the editor, which the original may not have (a read-only file).
+/// The original isn't touched. A file type the tree doesn't show becomes a .txt note.
+#[tauri::command]
+pub fn copy_to_vault(
+    app: AppHandle,
+    state: State<VaultState>,
+    path: String,
+    content: String,
+) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    if !path.starts_with(EXT_PREFIX) {
+        return Err("That note is already in the vault.".into());
+    }
+    let from = resolve(&r, &state, &path)?;
+    let (stem, ext) = if is_note(&from) { (from.file_stem(), from.extension()) } else { (from.file_name(), None) };
+    let stem = stem.unwrap_or_default().to_string_lossy();
+    let ext = ext.map_or("txt".into(), |e| e.to_string_lossy());
+    let to = unique_path(&r, &stem, Some(&ext), 1);
+    write_new_file(&to, |mut file| file.write_all(content.as_bytes()).map_err(err))?;
+    Ok(to_rel(&r, &to))
+}
+
+/// Forgets the stored outside files except `paths`, the ones whose tabs reopened.
+#[tauri::command]
+pub fn keep_outside(app: AppHandle, paths: Vec<String>) -> CmdResult<()> {
+    let file = outside_files(&app)?;
+    let mut saved = read_outside(&file);
+    let before = saved.len();
+    saved.retain(|p| paths.iter().any(|id| id.strip_prefix(EXT_PREFIX).is_some_and(|abs| Path::new(abs) == p)));
+    if saved.len() == before { Ok(()) } else { write_outside(&file, &saved) }
+}
+
 /// Shows the Save As dialog. Returns a path id, or None if cancelled.
 #[tauri::command]
 pub async fn pick_save_path(
@@ -663,7 +727,7 @@ pub async fn pick_save_path(
         .set_file_name(&suggested)
         .blocking_save_file();
     match picked.and_then(|p| p.into_path().ok()) {
-        Some(abs) => Ok(Some(to_id(&r, &state, &abs)?)),
+        Some(abs) => Ok(Some(to_id(&app, &r, &state, &abs)?)),
         None => Ok(None),
     }
 }

@@ -595,7 +595,7 @@ export function editorMenu(
       action: async () => {
         // No text but an image (a screenshot): save it and link it, as Ctrl+V does.
         if (clipboard.text === "" && clipboard.image) {
-          await linkImagesWhenSaved(view, api.pasteClipboardImage(`${newImageStem()}.png`));
+          await linkImagesWhenSaved(view, () => api.pasteClipboardImage(`${newImageStem()}.png`));
           view.focus();
           return;
         }

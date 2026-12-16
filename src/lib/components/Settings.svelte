@@ -130,16 +130,16 @@
     display: flex;
     flex: 1;
     min-height: 0;
-    gap: var(--gap-6);
-    margin-top: var(--gap-2);
   }
   nav {
     display: flex;
     flex-direction: column;
     flex: none;
     gap: 2px;
-    width: 148px;
-    margin-left: calc(-1 * var(--gap-2));
+    width: 164px;
+    padding: var(--gap-2);
+    background: var(--bg-side);
+    border-right: 1px solid var(--border);
   }
   nav button {
     display: flex;
@@ -161,8 +161,7 @@
     flex: 1;
     min-width: 0;
     overflow-y: auto;
-    margin-right: calc(-1 * var(--gap-4));
-    padding-right: var(--gap-4);
+    padding: var(--gap-4) var(--gap-6);
   }
   .field {
     display: flex;

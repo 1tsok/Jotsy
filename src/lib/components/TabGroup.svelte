@@ -3,8 +3,8 @@
   import { tick } from "svelte";
   import { flip } from "svelte/animate";
   import { cubicOut } from "svelte/easing";
-  import { Plus, X } from "@lucide/svelte";
-  import { displayName } from "$lib/api";
+  import { ExternalLink, Plus, X } from "@lucide/svelte";
+  import { displayName, isExternal } from "$lib/api";
 
   let {
     tabs,
@@ -119,6 +119,9 @@
       onkeydown={(e) => e.key === "Enter" && onOpen(path)}
       onmousedown={(e) => onMouseDown(e, path)}
     >
+      {#if isExternal(path)}
+        <span class="outside" role="img" aria-label="Outside the vault"><ExternalLink size={13} strokeWidth={1.75} /></span>
+      {/if}
       <span class="tab-name">{displayName(path)}</span>
       <button
         class="tab-close"
@@ -183,6 +186,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .outside {
+    display: inline-flex;
+    flex: none;
+    color: var(--text-3);
   }
   .tab-close {
     display: inline-flex;

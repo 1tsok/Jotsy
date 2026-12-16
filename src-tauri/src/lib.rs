@@ -23,6 +23,8 @@ pub fn run() {
             vault::reveal_in_explorer,
             vault::pick_open_file,
             vault::pick_save_path,
+            vault::copy_to_vault,
+            vault::keep_outside,
             vault::search_notes,
             vault::save_attachment,
             vault::pick_image,

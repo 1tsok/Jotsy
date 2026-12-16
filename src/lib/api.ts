@@ -76,6 +76,10 @@ const tauriApi = {
   pickOpenFile: () => invoke<string | null>("pick_open_file"),
   droppedNotes,
   pickSavePath: (suggested: string) => invoke<string | null>("pick_save_path", { suggested }),
+  /** Writes an outside note's text into the vault root; returns the new note's path. */
+  copyToVault: (path: string, content: string) => invoke<string>("copy_to_vault", { path, content }),
+  /** Of the outside files from earlier sessions, only these may be reopened next time. */
+  keepOutside: (paths: string[]) => invoke<void>("keep_outside", { paths }),
   searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
   saveAttachment: (name: string, bytes: Uint8Array) => invoke<string>("save_attachment", bytes, { headers: { name } }),
   pickImage: (stem: string) => invoke<string | null>("pick_image", { stem }),

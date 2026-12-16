@@ -166,6 +166,7 @@ class AppStore {
       return;
     }
     await this.restoreSession();
+    void api.keepOutside([...this.tabs, ...this.splitTabs].filter(isExternal)).catch(() => {});
     this.keepsSession = true;
     // Any change to what's open is written a moment later.
     $effect.root(() => {
@@ -704,6 +705,48 @@ class AppStore {
     }
   }
 
+  /**
+   * Copies a note opened from outside the vault into the vault root. Its tabs go on with the copy,
+   * cursor and undo included; the original stays as it is. Returns false if that failed.
+   */
+  async copyToVault(path: string): Promise<boolean> {
+    try {
+      // A waiting edit was made to the original. One it refused (read-only) goes to the copy only.
+      if (!this.failed.has(path)) await this.flushOne(path);
+      const text = this.docText(path);
+      if (text === null) return false;
+      const to = await api.copyToVault(path, text);
+      this.remapPaths(path, to);
+      this.failed.delete(to);
+      clearTimeout(this.timers.get(to));
+      this.timers.delete(to);
+      // Typed while the copy was being written.
+      const now = this.docText(to);
+      if (now !== null && now !== text) this.changed(to, now, true);
+      else this.updateSaveStatus();
+      await this.refreshTree();
+      if (this.active === to) this.selectInTree(to);
+      return true;
+    } catch (e) {
+      this.fail(e);
+      return false;
+    }
+  }
+
+  /**
+   * Asked before an image goes into a note. Images live in the vault, so a note outside it would
+   * link to a file other apps can't find: such a note has to move into the vault first.
+   */
+  private async readyForImages(path: string): Promise<boolean> {
+    if (!isExternal(path)) return true;
+    const ok = await this.confirm({
+      title: "Copy this note to the vault?",
+      body: "Images are stored in the vault, so only notes in the vault can have them. The original file stays as it is.",
+      confirmLabel: "Copy to vault",
+    });
+    return ok && this.copyToVault(path);
+  }
+
   /** Vault folder a file dropped on `el` is copied to: the tree row's folder, else the root. */
   fileDropDir(el: Element | null): string {
     const path = el?.closest<HTMLElement>(".sidebar .row")?.dataset.path;
@@ -775,6 +818,7 @@ class AppStore {
         },
         onTransactions: (trs) => this.mirror(ref.path, trs, "main"),
         onError: (e) => this.fail(e),
+        beforeImages: () => this.readyForImages(ref.path),
         onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
       }),
     };
@@ -990,12 +1034,15 @@ class AppStore {
   /** Creates the split pane's own editor state for the shared document. */
   splitState(path: string): EditorState {
     const text = this.docText(path) ?? "";
+    // The document's own ref, so this state follows its note to a new path too.
+    const ref = this.docs.get(path)?.ref ?? { path };
     return createState(text, {
-      onChange: (t, local) => this.changed(path, t, local),
+      onChange: (t, local) => this.changed(ref.path, t, local),
       onCursor: () => {},
-      onTransactions: (trs) => this.mirror(path, trs, "split"),
+      onTransactions: (trs) => this.mirror(ref.path, trs, "split"),
       onError: (e) => this.fail(e),
-      onLateImages: (names, pos) => this.linkLateImages(path, names, pos),
+      beforeImages: () => this.readyForImages(ref.path),
+      onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
     });
   }
 
@@ -1177,7 +1224,7 @@ class AppStore {
         title: "Clean unused images",
         body:
           `${names.length} image${names.length === 1 ? "" : "s"} in the attachments folder ` +
-          `${names.length === 1 ? "isn't" : "aren't"} linked from any note in the vault. Notes opened from outside the vault aren't checked. ` +
+          `${names.length === 1 ? "isn't" : "aren't"} linked from any note in the vault. Notes outside the vault are checked only while they're open. ` +
           `Move ${names.length === 1 ? "it" : "them"} to the Recycle Bin?`,
         confirmLabel: "Move to Recycle Bin",
         danger: true,

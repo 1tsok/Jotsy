@@ -14,6 +14,11 @@ const files = new Map<string, string>([
     "# Welcome to Jotsy\n\nA **bold** idea, an *italic* one and ==a highlight==.\n\n- [x] Checked task\n- [ ] Open task\n\tA detail line\n\tAnother detail\n- [ ] Third task\n\n> [!warning] Check the lighting\n> Contents\n\n`010`\n~~Done already~~\n\nEnd.\n",
   ],
 ]);
+/** What Open file… "picks" in the browser preview. */
+const OUTSIDE = "ext:C:\\Users\\you\\Documents\\Work\\Report.md";
+files.set(OUTSIDE, "# Report\n\nA note outside the vault.\n");
+const isOutside = (path: string) => path.startsWith("ext:");
+
 const dirs = new Set<string>(["Cupidus", "Cupidus/Layout", "Cupidus/Previz", "Conan", "Grand Oak", "Sachi", "Vallaryn"]);
 
 function tree(prefix: string): Entry[] {
@@ -26,6 +31,7 @@ function tree(prefix: string): Entry[] {
     }
   }
   for (const f of files.keys()) {
+    if (isOutside(f)) continue;
     const parts = f.split("/");
     if (parts.length === depth + 1 && f.startsWith(prefix ? prefix + "/" : "")) {
       out.push({ name: parts[depth], path: f, is_dir: false, children: [] });
@@ -116,7 +122,16 @@ export const mockApi = {
   },
   absolutePath: async (path: string) => `C:\\Users\\you\\Documents\\Jotsy\\${path.replace(/\//g, "\\")}`,
   revealInExplorer: async (_path: string) => {},
-  pickOpenFile: async () => null as string | null,
+  pickOpenFile: async () => OUTSIDE as string | null,
+  copyToVault: async (path: string, content: string) => {
+    const name = path.slice(path.lastIndexOf("\\") + 1);
+    const ext = name.match(/\.[^.]+$/)?.[0] ?? "";
+    const stem = name.slice(0, name.length - ext.length);
+    const p = unique((n) => (n === 1 ? name : `${stem} ${n}${ext}`), (p) => files.has(p));
+    files.set(p, content);
+    return p;
+  },
+  keepOutside: async (_paths: string[]) => {},
   droppedNotes: async (dropped: File[], dir: string): Promise<DropResult> => {
     const paths: string[] = [];
     for (const f of dropped) {
@@ -138,6 +153,7 @@ export const mockApi = {
     const q = query.toLowerCase();
     const hits: SearchHit[] = [];
     for (const [path, text] of files) {
+      if (isOutside(path)) continue;
       text.split("\n").forEach((line, i) => {
         if (line.toLowerCase().includes(q)) hits.push({ path, line: i + 1, text: line.trim() });
       });

@@ -1166,17 +1166,18 @@ export function insertImageLinks(view: EditorView, names: string[], pos = view.s
 const hooksFacet = Facet.define<EditorHooks, EditorHooks | null>({ combine: (v) => v[0] ?? null });
 
 /**
- * Links images once `saving` has stored them. The view is shared between tabs, so if it shows
+ * Stores images with `save` and links them, if the note can have images. The view is shared between tabs, so if it shows
  * another note by then, the links go to the note the image was pasted into, not the visible one.
  */
 export async function linkImagesWhenSaved(
   view: EditorView,
-  saving: Promise<string[] | string | null>,
+  save: () => Promise<string[] | string | null>,
   pos = view.state.selection.main.head,
 ) {
   const hooks = view.state.facet(hooksFacet);
   try {
-    const got = await saving;
+    if (hooks?.beforeImages && !(await hooks.beforeImages())) return;
+    const got = await save();
     const names = got === null ? [] : Array.isArray(got) ? got : [got];
     if (!names.length) return;
     if (view.dom.isConnected && view.state.facet(hooksFacet) === hooks) {
@@ -1194,7 +1195,7 @@ export async function linkImagesWhenSaved(
 function takeImages(view: EditorView, files: File[], pos: number): boolean {
   const images = files.filter(isStorableImage);
   if (!images.length) return false;
-  void linkImagesWhenSaved(view, Promise.all(images.map(saveImage)), pos);
+  void linkImagesWhenSaved(view, () => Promise.all(images.map(saveImage)), pos);
   return true;
 }
 
@@ -1249,7 +1250,7 @@ function imageInput(): Extension {
 
 /** Insert → Image…: picks an image file and copies it into the attachments folder. */
 export async function pickAndInsertImage(view: EditorView) {
-  await linkImagesWhenSaved(view, api.pickImage(newImageStem()));
+  await linkImagesWhenSaved(view, () => api.pickImage(newImageStem()));
   view.focus();
 }
 
@@ -1264,6 +1265,8 @@ export interface EditorHooks {
   /** Failures in async editor work, such as saving a pasted image. */
   onError?: (e: unknown) => void;
   /** Images saved for this note after the view moved on to another note. */
+  /** Asked before images are stored for this note; false calls it off. */
+  beforeImages?: () => Promise<boolean>;
   onLateImages?: (names: string[], pos: number) => void;
 }
 

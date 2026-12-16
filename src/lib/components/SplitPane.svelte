@@ -4,9 +4,10 @@
   import { onMount } from "svelte";
   import { EditorView } from "@codemirror/view";
   import { app } from "$lib/app.svelte";
-  import { displayName, crumbParts, clipboardContents } from "$lib/api";
+  import { displayName, crumbParts, isExternal, clipboardContents } from "$lib/api";
   import { editorMenu, placeCursorForMenu } from "$lib/menus";
   import { SPLIT_DEFAULT } from "$lib/app.svelte";
+  import OutsideNote from "./OutsideNote.svelte";
   import Resizer from "./Resizer.svelte";
   import { syncFocus } from "$lib/livemarks";
 
@@ -70,6 +71,7 @@
       {/each}
       <span class="current">{displayName(path)}</span>
     </nav>
+    {#if isExternal(path)}<OutsideNote {path} />{/if}
   </header>
   <div class="host" bind:this={host} oncontextmenu={onContextMenu} role="presentation"></div>
 </section>

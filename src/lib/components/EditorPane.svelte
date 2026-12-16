@@ -5,8 +5,9 @@
   import { ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
-  import { displayName, fileKind, crumbParts, clipboardContents } from "$lib/api";
+  import { displayName, fileKind, crumbParts, isExternal, clipboardContents } from "$lib/api";
   import { editorMenu, placeCursorForMenu } from "$lib/menus";
+  import OutsideNote from "./OutsideNote.svelte";
   import SplitPane from "./SplitPane.svelte";
 
   let host: HTMLDivElement;
@@ -50,6 +51,7 @@
             {/each}
             <span class="current">{displayName(app.active)}</span>
           </nav>
+          {#if isExternal(app.active)}<OutsideNote path={app.active} />{/if}
         </div>
       {/if}
 

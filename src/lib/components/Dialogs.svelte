@@ -97,6 +97,8 @@
   .dialog.settings {
     width: 640px;
     height: 460px;
+    padding: 0;
+    overflow: hidden;
   }
   header {
     flex: none;
@@ -105,6 +107,11 @@
     justify-content: space-between;
     height: 44px;
     margin-right: calc(-1 * var(--gap-4));
+  }
+  .settings header {
+    margin: 0;
+    padding: 0 var(--gap-2) 0 var(--gap-4);
+    border-bottom: 1px solid var(--border);
   }
   h2 {
     margin: 0;
