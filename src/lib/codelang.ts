@@ -64,6 +64,11 @@ export function languageOf(info: string): LanguageDescription | null {
   return LanguageDescription.matchLanguageName(languages, word, true);
 }
 
+/** The language of a file, by its name. */
+export function fileLanguage(name: string): LanguageDescription | null {
+  return LanguageDescription.matchFilename(languages, name) ?? LanguageDescription.matchFilename(languages, name.toLowerCase());
+}
+
 /** The label a block shows: the language's name, the info string as written, or "Plain text". */
 export function languageLabel(info: string): string {
   const word = info.trim().split(/\s+/)[0] ?? "";

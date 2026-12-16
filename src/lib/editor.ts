@@ -1,7 +1,7 @@
 // CodeMirror 6 setup: plain-text editing with Markdown highlighting
 // (no live preview), plus formatting commands used by the context menu.
 
-import { EditorState, EditorSelection, Prec, Annotation, Facet, type ChangeSpec, type Extension, type SelectionRange, type Transaction } from "@codemirror/state";
+import { EditorState, EditorSelection, Prec, Annotation, Compartment, Facet, type ChangeSpec, type Extension, type SelectionRange, type Transaction } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -27,7 +27,8 @@ import { NEW_TABLE } from "./tablemodel";
 import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
-import { api } from "./api";
+import { codeFile } from "./codefile";
+import { api, baseName, isNoteFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
 
@@ -1079,7 +1080,7 @@ function runHotkey(commands: Partial<Record<CommandId, (view: EditorView) => boo
   };
 }
 
-const formatKeys = Prec.highest(
+const noteKeys = Prec.highest(
   keymap.of([
     { key: "Enter", run: newlineOutsideMarks },
     { key: "Enter", run: newItemFromContinuation },
@@ -1087,8 +1088,17 @@ const formatKeys = Prec.highest(
     { key: "Shift-Enter", run: softBreakInList },
     // Before CodeMirror's own keys, so a hotkey wins over what it has on the same combination.
     { any: runHotkey({ bold: wrapWith("**"), italic: wrapWith("*"), code: wrapWith("`"), done: toggleDone }) },
-    { any: runHotkey({ find: openFind, replace: openReplace }), scope: "editor search-panel" },
   ]),
+);
+
+/** In code the formatting hotkeys do nothing, rather than what the browser has on them. */
+const nothing = () => true;
+const codeKeys = Prec.highest(
+  keymap.of([{ any: runHotkey({ bold: nothing, italic: nothing, code: nothing, done: nothing }) }]),
+);
+
+const findKeys = Prec.highest(
+  keymap.of([{ any: runHotkey({ find: openFind, replace: openReplace }), scope: "editor search-panel" }]),
 );
 
 // ---------- Find / replace ----------
@@ -1270,34 +1280,48 @@ export interface EditorHooks {
   onLateImages?: (names: string[], pos: number) => void;
 }
 
-export function createState(doc: string, hooks: EditorHooks): EditorState {
+/** Everything that makes the editor a Markdown note. */
+const noteMode: Extension = [
+  // Tab indents by one tab; nested list levels line up with their guides.
+  indentUnit.of("\t"),
+  EditorState.tabSize.of(4),
+  // No indented code blocks: a Tab-indented line is plain indented text with guides.
+  // Fenced ``` blocks are the way to write code.
+  // Code blocks are highlighted in the language after the fence (```python); each language
+  // loads the first time a note uses it.
+  markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [{ remove: ["IndentedCode"] }] }),
+  liveMarks,
+  videoPaste,
+  autoLanguage,
+  // Before noteKeys, so Enter picks a suggestion while the list is open.
+  calloutCompletion,
+  noteKeys,
+  imageInput(),
+  clickBelowEnd,
+];
+
+const mode = new Compartment();
+const modeFor = (path: string, text: string): Extension =>
+  isNoteFile(path) ? noteMode : [codeFile(baseName(path), text), codeKeys];
+
+/** Switches a state to the mode its file's name calls for. */
+export const modeEffect = (path: string, text: string) => mode.reconfigure(modeFor(path, text));
+
+/** The editor state for a file; `path` decides whether it opens as a note or as code. */
+export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): EditorState {
   const extensions: Extension[] = [
     history(),
     drawSelection(),
     // Whole words only, so double-clicking a space doesn't light up every other space.
     highlightSelectionMatches({ wholeWords: true }),
     EditorView.lineWrapping,
-    // Tab indents by one tab; nested list levels line up with their guides.
-    indentUnit.of("\t"),
-    EditorState.tabSize.of(4),
-    // No indented code blocks: a Tab-indented line is plain indented text with guides.
-    // Fenced ``` blocks are the way to write code.
-    // Code blocks are highlighted in the language after the fence (```python); each language
-    // loads the first time a note uses it.
-    markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [{ remove: ["IndentedCode"] }] }),
+    mode.of(modeFor(path, doc)),
     syntaxHighlighting(highlight),
-    liveMarks,
-    videoPaste,
-    autoLanguage,
     look,
     placeholder("Start typing…"),
-    // Before formatKeys, so Enter picks a suggestion while the list is open.
-    calloutCompletion,
-    formatKeys,
+    findKeys,
     findPanel,
     hooksFacet.of(hooks),
-    imageInput(),
-    clickBelowEnd,
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {

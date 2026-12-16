@@ -90,7 +90,7 @@ export const mockApi = {
     const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
     if (files.has(path)) {
       const ext = path.match(/\.[^./]+$/)?.[0] ?? "";
-      const to = join(parent, /\.(md|markdown|txt)$/i.test(newName) ? newName : newName + ext);
+      const to = join(parent, /\.(md|markdown|txt|json|py)$/i.test(newName) ? newName : newName + ext);
       files.set(to, files.get(path)!);
       files.delete(path);
       return to;
@@ -132,6 +132,8 @@ export const mockApi = {
     return p;
   },
   keepOutside: async (_paths: string[]) => {},
+  takeLaunched: async () => [] as string[],
+  onLaunched: async (_run: () => void) => () => {},
   droppedNotes: async (dropped: File[], dir: string): Promise<DropResult> => {
     const paths: string[] = [];
     for (const f of dropped) {

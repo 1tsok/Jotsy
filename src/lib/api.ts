@@ -3,6 +3,8 @@
 // for files opened from outside the vault.
 
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { fileLanguage } from "./codelang";
 import { mockApi } from "./mock";
 import { fetchLatestRelease } from "./updates";
 
@@ -80,6 +82,10 @@ const tauriApi = {
   copyToVault: (path: string, content: string) => invoke<string>("copy_to_vault", { path, content }),
   /** Of the outside files from earlier sessions, only these may be reopened next time. */
   keepOutside: (paths: string[]) => invoke<void>("keep_outside", { paths }),
+  /** Files opened with Jotsy from Explorer since the last call. */
+  takeLaunched: () => invoke<string[]>("take_launched"),
+  /** Calls `run` when there are more of them. */
+  onLaunched: (run: () => void) => listen("files-launched", run),
   searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
   saveAttachment: (name: string, bytes: Uint8Array) => invoke<string>("save_attachment", bytes, { headers: { name } }),
   pickImage: (stem: string) => invoke<string | null>("pick_image", { stem }),
@@ -154,9 +160,14 @@ export function parentDir(path: string): string {
   return i < 0 ? "" : path.slice(0, i);
 }
 
+const NOTE_RE = /\.(md|markdown|txt)$/i;
+
+/** Whether a file is a note; anything else opens as code. */
+export const isNoteFile = (path: string) => NOTE_RE.test(path);
+
 /** "Cupidus/Layout/Notes.md" -> "Notes" */
 export function displayName(path: string): string {
-  return baseName(path).replace(/\.(md|markdown|txt)$/i, "");
+  return baseName(path).replace(NOTE_RE, "");
 }
 
 /** Folder parts shown in the breadcrumb row. */
@@ -169,5 +180,6 @@ export function crumbParts(path: string): string[] {
 }
 
 export function fileKind(path: string): string {
+  if (!isNoteFile(path)) return fileLanguage(baseName(path))?.name ?? "Plain text";
   return /\.txt$/i.test(path) ? "Plain text" : "Markdown";
 }

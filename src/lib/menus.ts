@@ -75,6 +75,7 @@ import {
   ArrowUpZA,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
+import { isCode } from "./codefile";
 import { hotkeys } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
 import { newImageStem } from "./attachments";
@@ -496,6 +497,7 @@ export function editorMenu(
   const short = query.length > 24 ? query.slice(0, 24) + "…" : query;
   const hasSelection = view.state.selection.ranges.some((r) => !r.empty);
   const main = view.state.selection.main;
+  const code = isCode(view.state);
   // Nothing left to select: an empty note, or the whole note already selected.
   const allSelected = main.from === 0 && main.to === view.state.doc.length;
   // Color of the highlight at the cursor, checked in Format → Highlight.
@@ -503,8 +505,8 @@ export function editorMenu(
   // Heading level of the cursor's line (0 = Body), checked in the Paragraph menu.
   const level = view.state.doc.lineAt(main.head).text.match(/^\s*(#{1,6})\s/)?.[1].length ?? 0;
 
-  return [
-    ...(query ? [{ label: `Search for "${short}"`, icon: Search, action: () => app.searchFor(query) }, "sep" as const] : []),
+  // Markdown only: code gets just the clipboard items.
+  const formatting: MenuEntry[] = [
     {
       label: "Format",
       icon: Brush,
@@ -564,6 +566,11 @@ export function editorMenu(
     "sep",
     { label: "Clear formatting", icon: Eraser, action: run(clearFormatting) },
     "sep",
+  ];
+
+  return [
+    ...(query ? [{ label: `Search for "${short}"`, icon: Search, action: () => app.searchFor(query) }, "sep" as const] : []),
+    ...(code ? [] : formatting),
     {
       label: "Cut",
       disabled: !hasSelection,
@@ -589,12 +596,12 @@ export function editorMenu(
     },
     {
       label: "Paste",
-      disabled: clipboard.text === "" && !clipboard.image,
+      disabled: clipboard.text === "" && (code || !clipboard.image),
       icon: ClipboardPaste,
       shortcut: "Ctrl+V",
       action: async () => {
         // No text but an image (a screenshot): save it and link it, as Ctrl+V does.
-        if (clipboard.text === "" && clipboard.image) {
+        if (!code && clipboard.text === "" && clipboard.image) {
           await linkImagesWhenSaved(view, () => api.pasteClipboardImage(`${newImageStem()}.png`));
           view.focus();
           return;

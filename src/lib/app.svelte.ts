@@ -7,6 +7,7 @@ import {
   api,
   parentDir,
   displayName,
+  isNoteFile,
   baseName,
   isExternal,
   isTauri,
@@ -15,7 +16,7 @@ import {
   type SearchHit,
   type DropResult,
 } from "./api";
-import { createState, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
+import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
 import { syncFocus, setCalloutMenu } from "./livemarks";
 import { loadAttachments } from "./attachments";
@@ -166,6 +167,8 @@ class AppStore {
       return;
     }
     await this.restoreSession();
+    await api.onLaunched(() => void this.openLaunched()).catch((e) => this.fail(e));
+    await this.openLaunched();
     void api.keepOutside([...this.tabs, ...this.splitTabs].filter(isExternal)).catch(() => {});
     this.keepsSession = true;
     // Any change to what's open is written a moment later.
@@ -405,6 +408,7 @@ class AppStore {
       await this.flush();
       const next = await api.renameEntry(path, name);
       this.remapPaths(path, next);
+      this.applyMode(path, next);
       await this.refreshTree();
       this.selectedPath = next;
     } catch (e) {
@@ -717,6 +721,8 @@ class AppStore {
       if (text === null) return false;
       const to = await api.copyToVault(path, text);
       this.remapPaths(path, to);
+      // A file type the vault doesn't list becomes a .txt note.
+      this.applyMode(path, to);
       this.failed.delete(to);
       clearTimeout(this.timers.get(to));
       this.timers.delete(to);
@@ -731,6 +737,18 @@ class AppStore {
       this.fail(e);
       return false;
     }
+  }
+
+  /** Puts every editor state of a file renamed `from` → `path` into the mode its new name calls for. */
+  private applyMode(from: string, path: string) {
+    const doc = this.docs.get(path);
+    if (!doc || (isNoteFile(from) && isNoteFile(path))) return;
+    const spec = { effects: modeEffect(path, this.docText(path) ?? "") };
+    if (this.active === path && this.view) this.view.dispatch(spec);
+    else doc.state = doc.state.update(spec).state;
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec);
+    const kept = this.splitStates.get(path);
+    if (kept) this.splitStates.set(path, kept.update(spec).state);
   }
 
   /**
@@ -754,7 +772,7 @@ class AppStore {
     return this.find(path)?.is_dir ? path : parentDir(path);
   }
 
-  /** Shows notes dropped on the window, each in its own tab; the last one ends up active. */
+  /** Shows notes dropped on the window or opened from Explorer, each in its own tab; the last one ends up active. */
   async openDropped({ paths, error }: DropResult) {
     this.menuOpen = this.settingsOpen = this.aboutOpen = false;
     this.ctx = null;
@@ -764,6 +782,16 @@ class AppStore {
       await this.open(path, { newTab: true });
     }
     if (error) this.fail(error);
+  }
+
+  /** Opens the files Jotsy was started with from Explorer. */
+  async openLaunched() {
+    try {
+      const paths = await api.takeLaunched();
+      if (paths.length) await this.openDropped({ paths });
+    } catch (e) {
+      this.fail(e);
+    }
   }
 
   async saveAs() {
@@ -820,7 +848,7 @@ class AppStore {
         onError: (e) => this.fail(e),
         beforeImages: () => this.readyForImages(ref.path),
         onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
-      }),
+      }, path),
     };
     this.docs.set(path, doc);
     return doc;
@@ -1043,7 +1071,7 @@ class AppStore {
       onError: (e) => this.fail(e),
       beforeImages: () => this.readyForImages(ref.path),
       onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
-    });
+    }, path);
   }
 
   closeSplit() {

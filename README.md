@@ -26,7 +26,8 @@ A lightweight notes editor for Windows 11+, built for fast, short notes across m
 | Stack | Tauri 2 + CodeMirror 6 + TypeScript (Rust backend kept small) |
 | Editor | Live preview: formatting marks stay hidden, formatting comes from the menu; code blocks are highlighted |
 | Storage | Own vault: a folder of plain files, one subfolder per project |
-| Formats | `.md`, `.txt`; later optional `.json`, `.py`, `.mel`, `.csv` |
+| Formats | Notes: `.md`, `.txt`. Any other text file opens as code, highlighted by type. Encoding and line endings are kept on save |
+| Explorer | The installer adds Jotsy to "Open with" and Default apps for text files, without making it the default |
 | Layout | B1 — no title bar; one top strip (menu, search, sidebar toggle · tabs · window controls); sidebar with actions row, file tree, settings at the bottom; breadcrumbs and status bar in the editor |
 | Distribution | Windows setup .exe via the Tauri bundler (NSIS). Corporate antivirus can flag its plugin; `npm run tauri build -- --bundles msi` makes an MSI for such machines |
 | Cloud (future) | OneDrive, Google Drive, Dropbox, iCloud |

@@ -5,7 +5,7 @@
   import { ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
-  import { displayName, fileKind, crumbParts, isExternal, clipboardContents } from "$lib/api";
+  import { displayName, fileKind, crumbParts, isNoteFile, isExternal, clipboardContents } from "$lib/api";
   import { editorMenu, placeCursorForMenu } from "$lib/menus";
   import OutsideNote from "./OutsideNote.svelte";
   import SplitPane from "./SplitPane.svelte";
@@ -75,10 +75,12 @@
 
   <footer class="status">
     {#if app.active}
-      <span class="progress" title="Lines marked done with strikethrough">
-        <CircleCheck size={13} strokeWidth={1.75} />
-        {app.done.done} of {app.done.total} done
-      </span>
+      {#if isNoteFile(app.active)}
+        <span class="progress" title="Lines marked done with strikethrough">
+          <CircleCheck size={13} strokeWidth={1.75} />
+          {app.done.done} of {app.done.total} done
+        </span>
+      {/if}
       <span>{fileKind(app.active)}</span>
       <span class="push">Ln {app.cursor.line}, Col {app.cursor.col}</span>
       <span class:err={app.saveStatus === "error"}>{saveLabel}</span>

@@ -3,11 +3,13 @@
 //! Paths crossing the IPC boundary are either
 //! - vault-relative with forward slashes (`Cupidus/Layout/Notes.md`), or
 //! - `ext:<absolute path>` for files outside the vault that the user picked
-//!   in an Open / Save dialog, now or in an earlier session that left them open.
+//!   in an Open / Save dialog or opened from Explorer, now or in an earlier session that left
+//!   them open.
 //! The frontend can never reach an arbitrary absolute path on its own.
 
+use crate::textfile::{self, Format};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -15,8 +17,15 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-/// File extensions shown in the tree and searchable.
+/// Notes. Together with CODE_EXTENSIONS, the files shown in the tree and searched.
 const NOTE_EXTENSIONS: &[&str] = &["md", "txt", "markdown"];
+/// Other text files the vault can hold; they open as code.
+const CODE_EXTENSIONS: &[&str] = &[
+    "log", "csv", "tsv", "json", "jsonc", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "properties", "py", "pyw",
+    "pyi", "mel", "js", "mjs", "cjs", "ts", "jsx", "tsx", "vue", "svelte", "css", "scss", "less", "html", "htm", "c", "h",
+    "cc", "cpp", "hpp", "cs", "java", "kt", "swift", "go", "rs", "rb", "php", "lua", "sql", "r", "sh", "ps1", "psm1",
+    "bat", "cmd", "glsl", "hlsl", "shader", "usda", "diff", "patch", "tex",
+];
 const EXT_PREFIX: &str = "ext:";
 /// In the app's data folder: the outside files picked so far, so their tabs can reopen after a
 /// restart. Only this side writes it; the frontend can drop files from it but never add one.
@@ -29,13 +38,22 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", 
 
 pub struct VaultState {
     root: Mutex<Option<PathBuf>>,
-    /// Absolute paths outside the vault the user granted via a file dialog.
+    /// Absolute paths outside the vault the user granted via a file dialog or Explorer.
     allowed: Mutex<HashSet<PathBuf>>,
+    /// Encoding and line endings of the files read so far, to save them the same way.
+    formats: Mutex<HashMap<PathBuf, Format>>,
+    /// Ids of files opened from Explorer that the main window hasn't picked up yet.
+    launched: Mutex<Vec<String>>,
 }
 
 impl VaultState {
     pub fn new() -> Self {
-        Self { root: Mutex::new(None), allowed: Mutex::new(HashSet::new()) }
+        Self {
+            root: Mutex::new(None),
+            allowed: Mutex::new(HashSet::new()),
+            formats: Mutex::new(HashMap::new()),
+            launched: Mutex::new(Vec::new()),
+        }
     }
 }
 
@@ -182,15 +200,46 @@ fn to_id(app: &AppHandle, root: &Path, state: &State<VaultState>, abs: &Path) ->
     Ok(format!("{EXT_PREFIX}{}", abs.to_string_lossy()))
 }
 
+/// A file's text, whatever its encoding; only for looking through it.
+fn text_of(path: &Path) -> Option<String> {
+    textfile::decode(&fs::read(path).ok()?, None).ok().map(|(text, _)| text)
+}
+
+/// Queues the files named on a command line for the main window. The user opened them with Jotsy
+/// in Explorer, which grants access just as picking them in a dialog does.
+pub fn queue_launched(app: &AppHandle, args: impl IntoIterator<Item = PathBuf>, cwd: &Path) -> CmdResult<()> {
+    let state = app.state::<VaultState>();
+    for arg in args {
+        let Ok(path) = std::path::absolute(cwd.join(arg)) else { continue };
+        if path.is_file() {
+            let id = to_id(app, &root(app, &state)?, &state, &path)?;
+            state.launched.lock().map_err(err)?.push(id);
+        }
+    }
+    Ok(())
+}
+
+/// Hands over the files opened from Explorer since the last call.
+#[tauri::command]
+pub fn take_launched(state: State<VaultState>) -> CmdResult<Vec<String>> {
+    Ok(std::mem::take(&mut *state.launched.lock().map_err(err)?))
+}
+
 fn to_rel(root: &Path, abs: &Path) -> String {
     abs.strip_prefix(root).unwrap_or(abs).to_string_lossy().replace('\\', "/")
 }
 
+fn has_extension(path: &Path, list: &[&str]) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| list.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 fn is_note(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| NOTE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    has_extension(path, NOTE_EXTENSIONS)
+}
+
+/// A file the tree shows: a note, or code.
+fn is_listed(path: &Path) -> bool {
+    is_note(path) || has_extension(path, CODE_EXTENSIONS)
 }
 
 fn is_hidden(path: &Path) -> bool {
@@ -272,7 +321,7 @@ fn all_notes(root: &Path) -> Vec<PathBuf> {
             }
             if p.is_dir() {
                 stack.push(p);
-            } else if is_note(&p) {
+            } else if is_listed(&p) {
                 out.push(p);
             }
         }
@@ -290,7 +339,7 @@ fn read_tree(root: &Path, dir: &Path) -> std::io::Result<Vec<Entry>> {
         let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
         if p.is_dir() {
             out.push(Entry { name, path: to_rel(root, &p), is_dir: true, children: read_tree(root, &p)? });
-        } else if is_note(&p) {
+        } else if is_listed(&p) {
             out.push(Entry { name, path: to_rel(root, &p), is_dir: false, children: vec![] });
         }
     }
@@ -449,7 +498,7 @@ pub fn unused_attachments(app: AppHandle, state: State<VaultState>) -> CmdResult
     let texts: Vec<String> = all_notes(&r)
         .iter()
         .chain(&outside)
-        .filter_map(|p| fs::read_to_string(p).ok())
+        .filter_map(|p| text_of(p))
         .flat_map(|t| {
             let lower = t.to_lowercase();
             let decoded = percent_decode(&lower).to_lowercase();
@@ -489,16 +538,29 @@ pub fn list_tree(app: AppHandle, state: State<VaultState>) -> CmdResult<Vec<Entr
 #[tauri::command]
 pub fn read_note(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<String> {
     let r = root(&app, &state)?;
-    fs::read_to_string(resolve(&r, &state, &path)?).map_err(err)
+    let file = resolve(&r, &state, &path)?;
+    let bytes = fs::read(&file).map_err(err)?;
+    let mut formats = state.formats.lock().map_err(err)?;
+    let (text, format) = textfile::decode(&bytes, formats.get(&file).copied())?;
+    formats.insert(file, format);
+    Ok(text)
 }
 
 #[tauri::command]
 pub fn write_note(app: AppHandle, state: State<VaultState>, path: String, content: String) -> CmdResult<()> {
     let r = root(&app, &state)?;
     let target = resolve(&r, &state, &path)?;
+    let mut formats = state.formats.lock().map_err(err)?;
+    // A file renamed or moved since it was read isn't known by its new path, but says itself.
+    let format = formats.get(&target).copied().unwrap_or_else(|| {
+        let stored = fs::read(&target).ok().and_then(|b| textfile::decode(&b, None).ok());
+        stored.map(|(_, format)| format).unwrap_or_default()
+    });
+    let bytes = textfile::encode(&content, format)?;
+    formats.insert(target.clone(), format);
     // Write to a temp file first, then rename, so a crash never leaves a half-written note.
     let tmp = target.with_extension("jotsy-tmp");
-    fs::write(&tmp, content).map_err(err)?;
+    fs::write(&tmp, bytes).map_err(err)?;
     fs::rename(&tmp, &target).map_err(err)
 }
 
@@ -530,10 +592,10 @@ pub fn rename_entry(app: AppHandle, state: State<VaultState>, path: String, new_
     let r = root(&app, &state)?;
     let from = resolve_item(&r, &path)?;
     let parent = from.parent().ok_or("Invalid path")?;
-    // Keep the original extension unless the user typed a note extension themselves.
+    // Keep the original extension unless the user typed a known one themselves.
     // "Release v1.2" is a bare name, not a file with the extension "2".
     let mut to = parent.join(name);
-    if from.is_file() && !is_note(Path::new(name)) {
+    if from.is_file() && !is_listed(Path::new(name)) {
         if let Some(ext) = from.extension() {
             to = parent.join(format!("{name}.{}", ext.to_string_lossy()));
         }
@@ -692,21 +754,30 @@ pub fn copy_to_vault(
         return Err("That note is already in the vault.".into());
     }
     let from = resolve(&r, &state, &path)?;
-    let (stem, ext) = if is_note(&from) { (from.file_stem(), from.extension()) } else { (from.file_name(), None) };
+    let (stem, ext) = if is_listed(&from) { (from.file_stem(), from.extension()) } else { (from.file_name(), None) };
     let stem = stem.unwrap_or_default().to_string_lossy();
     let ext = ext.map_or("txt".into(), |e| e.to_string_lossy());
     let to = unique_path(&r, &stem, Some(&ext), 1);
-    write_new_file(&to, |mut file| file.write_all(content.as_bytes()).map_err(err))?;
+    // Stored the way the original is, unless the text has outgrown that encoding.
+    let mut formats = state.formats.lock().map_err(err)?;
+    let format = formats.get(&from).copied().unwrap_or_default();
+    let (bytes, format) = match textfile::encode(&content, format) {
+        Ok(bytes) => (bytes, format),
+        Err(_) => (content.into_bytes(), Format::default()),
+    };
+    write_new_file(&to, |mut file| file.write_all(&bytes).map_err(err))?;
+    formats.insert(to.clone(), format);
     Ok(to_rel(&r, &to))
 }
 
 /// Forgets the stored outside files except `paths`, the ones whose tabs reopened.
 #[tauri::command]
-pub fn keep_outside(app: AppHandle, paths: Vec<String>) -> CmdResult<()> {
+pub fn keep_outside(app: AppHandle, state: State<VaultState>, paths: Vec<String>) -> CmdResult<()> {
     let file = outside_files(&app)?;
     let mut saved = read_outside(&file);
     let before = saved.len();
-    saved.retain(|p| paths.iter().any(|id| id.strip_prefix(EXT_PREFIX).is_some_and(|abs| Path::new(abs) == p)));
+    let launched = state.launched.lock().map_err(err)?;
+    saved.retain(|p| paths.iter().chain(launched.iter()).any(|id| id.strip_prefix(EXT_PREFIX).is_some_and(|abs| Path::new(abs) == p)));
     if saved.len() == before { Ok(()) } else { write_outside(&file, &saved) }
 }
 
@@ -718,16 +789,23 @@ pub async fn pick_save_path(
     suggested: String,
 ) -> CmdResult<Option<String>> {
     let r = root(&app, &state)?;
-    let picked = app
-        .dialog()
-        .file()
+    let mut dialog = app.dialog().file();
+    // The first filter is the one shown, and adds its extension to a bare name.
+    if !is_note(Path::new(&suggested)) {
+        dialog = dialog.add_filter("All files", &["*"]);
+    }
+    let picked = dialog
         .add_filter("Markdown", &["md"])
         .add_filter("Plain text", &["txt"])
         .set_directory(&r)
         .set_file_name(&suggested)
         .blocking_save_file();
     match picked.and_then(|p| p.into_path().ok()) {
-        Some(abs) => Ok(Some(to_id(&app, &r, &state, &abs)?)),
+        Some(abs) => {
+            // A file Jotsy hasn't opened gets replaced whole, encoding included.
+            state.formats.lock().map_err(err)?.entry(abs.clone()).or_default();
+            Ok(Some(to_id(&app, &r, &state, &abs)?))
+        }
         None => Ok(None),
     }
 }
@@ -753,7 +831,7 @@ pub fn search_notes(app: AppHandle, state: State<VaultState>, query: String) -> 
                 stack.push(p);
                 continue;
             }
-            if !is_note(&p) {
+            if !is_listed(&p) {
                 continue;
             }
             let rel = to_rel(&r, &p);
@@ -761,7 +839,7 @@ pub fn search_notes(app: AppHandle, state: State<VaultState>, query: String) -> 
             if p.file_name().map(|n| n.to_string_lossy().to_lowercase().contains(&q)).unwrap_or(false) {
                 hits.push(SearchHit { path: rel.clone(), line: 0, text: String::new() });
             }
-            if let Ok(text) = fs::read_to_string(&p) {
+            if let Some(text) = text_of(&p) {
                 for (i, line) in text.lines().enumerate() {
                     if line.to_lowercase().contains(&q) {
                         hits.push(SearchHit { path: rel.clone(), line: i + 1, text: line.trim().to_string() });

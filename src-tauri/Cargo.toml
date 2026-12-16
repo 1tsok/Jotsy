@@ -22,6 +22,10 @@ trash = "5"
 png = "0.18"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-single-instance = "2"
+# Old encodings (windows-1251, UTF-16…): reading and writing them, and telling them apart.
+encoding_rs = "0.8"
+chardetng = "0.1"
 
 # Only to ask WebView2 for the paths of dropped files; the same versions Tauri uses.
 [target.'cfg(windows)'.dependencies]
