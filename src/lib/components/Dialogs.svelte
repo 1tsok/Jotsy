@@ -1,55 +1,27 @@
 <script lang="ts">
-  // Settings and keyboard shortcuts dialogs.
-  import { X } from "@lucide/svelte";
-  import { app, type Theme } from "$lib/app.svelte";
+  // Settings and About dialogs.
+  import { X, Coffee } from "@lucide/svelte";
+  import { app } from "$lib/app.svelte";
   import { api } from "$lib/api";
+  import { REPO_URL } from "$lib/updates";
+  import Logo from "./Logo.svelte";
+  import Settings from "./Settings.svelte";
 
-  let vaultRoot = $state("");
-  $effect(() => {
-    if (app.settingsOpen && !vaultRoot) api.vaultInfo().then((v) => (vaultRoot = v.root));
-  });
-
-  const themes: { value: Theme; label: string }[] = [
-    { value: "system", label: "System" },
-    { value: "light", label: "Light" },
-    { value: "dark", label: "Dark" },
-  ];
-
-  const shortcuts: [string, string][] = [
-    ["Ctrl+N", "New note in the selected folder"],
-    ["Ctrl+Shift+N", "New folder in the selected folder"],
-    ["Ctrl+Shift+E", "Go to the files tree"],
-    ["N / Shift+N", "In the files tree: new note / new folder"],
-    ["Esc", "In the files tree: back to the note"],
-    ["Ctrl+T", "New tab (note in the vault root)"],
-    ["Ctrl+O", "Open file…"],
-    ["Ctrl+S", "Save now"],
-    ["Ctrl+Shift+S", "Save as…"],
-    ["Ctrl+B / Ctrl+I", "Bold / italic"],
-    ["Ctrl+E", "Inline code"],
-    ["Ctrl+D", "Mark the line done, or open again"],
-    ["Ctrl+F", "Find in note"],
-    ["Ctrl+H", "Replace in note"],
-    ["Ctrl+Shift+F", "Search all notes"],
-    ["Ctrl+W / middle click", "Close tab"],
-    ["Ctrl+click", "Open a note in a new tab"],
-    ["Ctrl+Tab", "Next tab"],
-    ["Ctrl+\\", "Show or hide the sidebar"],
-    ["Ctrl+,", "Settings"],
-    ["F2", "Rename the selected item"],
-  ];
+  const EMAIL = "code.ihor.k@gmail.com";
+  const DONATE_URL = "https://send.monobank.ua/jar/3uGTTGtrPk";
+  const openLink = (url: string) => void api.openUrl(url).catch((e) => app.fail(e));
 
   let downOnScrim = false;
 
   function close() {
     app.settingsOpen = false;
-    app.shortcutsOpen = false;
+    app.aboutOpen = false;
   }
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && close()} />
 
-{#if app.settingsOpen || app.shortcutsOpen}
+{#if app.settingsOpen || app.aboutOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
     class="scrim"
@@ -62,39 +34,35 @@
   >
     <div
       class="dialog"
+      class:about={app.aboutOpen}
+      class:settings={app.settingsOpen}
       role="dialog"
       aria-modal="true"
       aria-labelledby="dlg-title"
       tabindex="-1"
     >
       <header>
-        <h2 id="dlg-title">{app.settingsOpen ? "Settings" : "Keyboard shortcuts"}</h2>
+        <h2 id="dlg-title">{app.settingsOpen ? "Settings" : "About"}</h2>
         <button class="icon-btn" aria-label="Close" onclick={close}><X size={16} strokeWidth={1.75} /></button>
       </header>
 
       {#if app.settingsOpen}
-        <div class="field">
-          <span class="label">Theme</span>
-          <div class="seg" role="radiogroup" aria-label="Theme">
-            {#each themes as t}
-              <button role="radio" aria-checked={app.theme === t.value} class:on={app.theme === t.value} onclick={() => app.setTheme(t.value)}>
-                {t.label}
-              </button>
-            {/each}
-          </div>
-        </div>
-        <div class="field">
-          <span class="label">Vault folder</span>
-          <code class="path">{vaultRoot}</code>
-          <span class="hint">Put this folder in OneDrive, Dropbox or Google Drive to sync it.</span>
-        </div>
+        <Settings />
       {:else}
-        <dl class="keys">
-          {#each shortcuts as [k, d]}
-            <dt><kbd>{k}</kbd></dt>
-            <dd>{d}</dd>
-          {/each}
-        </dl>
+        <div class="about-body">
+          <Logo height={64} />
+          <div class="name">Jotsy</div>
+          <div>Version {__APP_VERSION__}</div>
+          <p>A lightweight notes editor for quick, short notes.</p>
+          <div>
+            Contact: <button class="link" role="link" onclick={() => openLink(`mailto:${EMAIL}`)}>{EMAIL}</button>
+          </div>
+          <button class="link" role="link" onclick={() => openLink(REPO_URL)}>Jotsy on GitHub</button>
+          <button class="link coffee" role="link" onclick={() => openLink(DONATE_URL)}>
+            Buy me a coffee <Coffee size={16} strokeWidth={1.75} />
+          </button>
+          <div class="copyright">© 2026 Jotsy</div>
+        </div>
       {/if}
     </div>
   </div>
@@ -111,6 +79,9 @@
     background: rgba(0, 0, 0, 0.35);
   }
   .dialog {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 48px);
     width: 440px;
     max-width: calc(100vw - 48px);
     padding: var(--gap-2) var(--gap-6) var(--gap-6);
@@ -120,7 +91,15 @@
     box-shadow: var(--shadow-pop);
     outline: none;
   }
+  .dialog.about {
+    width: 340px;
+  }
+  .dialog.settings {
+    width: 640px;
+    height: 460px;
+  }
   header {
+    flex: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -132,67 +111,40 @@
     font-size: 16px;
     font-weight: 600;
   }
-  .field {
+  .about-body {
     display: flex;
     flex-direction: column;
-    gap: var(--gap-2);
-    margin-top: var(--gap-4);
-  }
-  .label {
-    color: var(--text-2);
-  }
-  .seg {
-    display: inline-flex;
-    align-self: flex-start;
-    padding: 2px;
-    gap: 2px;
-    background: var(--hover);
-    border-radius: var(--radius);
-  }
-  .seg button {
-    height: 28px;
-    padding: 0 var(--gap-3);
-    border-radius: var(--radius-sm);
-    color: var(--text-2);
-  }
-  .seg button.on {
-    background: var(--bg-editor);
-    color: var(--text-1);
-    box-shadow: 0 0 0 1px var(--border);
-  }
-  .path {
-    padding: var(--gap-2);
-    font-family: var(--font-mono);
-    font-size: var(--fs-small);
-    background: var(--hover);
-    border-radius: var(--radius-sm);
-    user-select: text;
-    word-break: break-all;
-  }
-  .hint {
-    color: var(--text-3);
-    font-size: var(--fs-small);
-  }
-  .keys {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: var(--gap-2) var(--gap-4);
-    margin: var(--gap-4) 0 0;
     align-items: center;
-  }
-  dt,
-  dd {
-    margin: 0;
-  }
-  dd {
+    gap: var(--gap-2);
+    text-align: center;
     color: var(--text-2);
   }
-  kbd {
-    font-family: var(--font-ui);
+  .about-body p {
+    margin: var(--gap-2) 0;
+  }
+  .name {
+    margin-top: var(--gap-2);
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--text-1);
+  }
+  .link {
+    color: var(--focus);
+  }
+  .link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .coffee {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--coffee);
+  }
+  .copyright {
+    margin-top: var(--gap-2);
     font-size: var(--fs-small);
-    padding: 2px 6px;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    white-space: nowrap;
+    color: var(--text-3);
   }
 </style>

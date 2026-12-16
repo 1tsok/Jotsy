@@ -75,6 +75,7 @@ import {
   ArrowUpZA,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
+import { hotkeys } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
 import { newImageStem } from "./attachments";
 import { HIGHLIGHT_COLORS } from "./highlights";
@@ -264,8 +265,8 @@ function formatSubmenu(
   withDone: boolean,
 ): MenuEntry[] {
   return [
-    { label: "Bold", icon: LetterB, shortcut: "Ctrl+B", action: run(wrapWith("**")) },
-    { label: "Italic", icon: Italic, shortcut: "Ctrl+I", action: run(wrapWith("*")) },
+    { label: "Bold", icon: LetterB, shortcut: hotkeys.key("bold"), action: run(wrapWith("**")) },
+    { label: "Italic", icon: Italic, shortcut: hotkeys.key("italic"), action: run(wrapWith("*")) },
     { label: "Strikethrough", icon: Strikethrough, action: run(wrapWith("~~")) },
     {
       label: "Highlight",
@@ -281,9 +282,9 @@ function formatSubmenu(
       ],
     },
     "sep",
-    { label: "Code", icon: Code, shortcut: "Ctrl+E", action: run(wrapWith("`")) },
+    { label: "Code", icon: Code, shortcut: hotkeys.key("code"), action: run(wrapWith("`")) },
     { label: "Comment", icon: MessageSquare, action: run(wrapWith("%%")) },
-    ...(withDone ? ["sep" as const, { label: "Toggle done", icon: Check, shortcut: "Ctrl+D", action: run(toggleDone) }] : []),
+    ...(withDone ? ["sep" as const, { label: "Toggle done", icon: Check, shortcut: hotkeys.key("done"), action: run(toggleDone) }] : []),
   ];
 }
 
@@ -352,7 +353,7 @@ export function fileMenu(path: string): MenuEntry[] {
     "sep",
     { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
     "sep",
-    { label: "Rename…", icon: Pencil, shortcut: "F2", action: () => void (app.renamingPath = path) },
+    { label: "Rename…", icon: Pencil, shortcut: hotkeys.key("rename"), action: () => void (app.renamingPath = path) },
     { label: "Delete", icon: Trash, danger: true, action: () => app.remove(path) },
   ];
 }
@@ -369,7 +370,7 @@ export function folderMenu(path: string): MenuEntry[] {
     "sep",
     { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
     "sep",
-    { label: "Rename…", icon: Pencil, shortcut: "F2", action: () => void (app.renamingPath = path) },
+    { label: "Rename…", icon: Pencil, shortcut: hotkeys.key("rename"), action: () => void (app.renamingPath = path) },
     { label: "Delete", icon: Trash, danger: true, action: () => app.remove(path) },
   ];
 }

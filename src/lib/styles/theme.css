@@ -47,9 +47,9 @@
   --hover: rgba(20, 20, 19, 0.05);
   --selected: rgba(20, 20, 19, 0.08);
   --chip: rgba(20, 20, 19, 0.06);
-  --accent: #d97757;            /* clay — brand mark only */
+  --accent: #d97757;            /* clay; Settings can change it (accents.ts) */
   --focus: #2c84db;
-  --selection: rgba(217, 119, 87, 0.22);
+  --selection: color-mix(in srgb, var(--accent) 22%, transparent);
   --highlight: rgba(242, 196, 70, 0.4);
   /* Colored highlights (==🟣text==); the swatches are the menu dots. */
   --hl-red: rgba(229, 72, 77, 0.24);
@@ -68,6 +68,7 @@
   --code-keyword: #a3456f;
   --code-string: #3d7a3a;
   --code-number: #b35c12;
+  --coffee: #b35c12;            /* donate link */
   --code-function: #2f6fb0;
   --code-type: #8a5a00;
   --code-property: #6b4fa0;
@@ -91,9 +92,8 @@
   --hover: rgba(255, 255, 255, 0.05);
   --selected: rgba(255, 255, 255, 0.09);
   --chip: rgba(255, 255, 255, 0.08);
-  --accent: #d97757;
   --focus: #5aa2f0;
-  --selection: rgba(217, 119, 87, 0.3);
+  --selection: color-mix(in srgb, var(--accent) 30%, transparent);
   --highlight: rgba(242, 196, 70, 0.28);
   --hl-red: rgba(229, 72, 77, 0.34);
   --hl-orange: rgba(240, 140, 58, 0.34);
@@ -104,6 +104,7 @@
   --code-keyword: #e88bb5;
   --code-string: #a5d18f;
   --code-number: #f0a868;
+  --coffee: #f0a868;
   --code-function: #7ab4f0;
   --code-type: #e8c56b;
   --code-property: #c3a6f0;

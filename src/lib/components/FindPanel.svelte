@@ -16,6 +16,7 @@
     closeSearchPanel,
   } from "@codemirror/search";
   import { Search, ArrowUp, ArrowDown, SquareDashedText, X, CaseSensitive, Regex, Replace, ReplaceAll } from "@lucide/svelte";
+  import { hotkeys } from "$lib/hotkeys.svelte";
 
   let { view, replaceMode = false }: { view: EditorView; replaceMode?: boolean } = $props();
 
@@ -151,7 +152,7 @@
     <button
       class="icon"
       class:on={showReplace}
-      title="Replace (Ctrl+H)"
+      title={hotkeys.hint("Replace", "replace")}
       aria-pressed={showReplace}
       onclick={() => setReplaceMode(!showReplace, true)}
     >

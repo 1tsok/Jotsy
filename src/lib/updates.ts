@@ -8,6 +8,7 @@ export interface Release {
 }
 
 const REPO = "1tsok/Jotsy";
+export const REPO_URL = `https://github.com/${REPO}`;
 
 /**
  * The newest published release (GitHub leaves out drafts and pre-releases here).

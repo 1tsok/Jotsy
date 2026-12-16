@@ -6,11 +6,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Jotsy</title>
     <script>
-      // Apply the saved theme before first paint to avoid a light/dark flash.
+      // Apply the saved theme and accent color before first paint to avoid a light/dark flash.
       (function () {
         var t = localStorage.getItem("jotsy.theme") || "system";
         if (t === "system") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         document.documentElement.dataset.theme = t;
+        var a = localStorage.getItem("jotsy.accent") || "";
+        if (/^#[0-9a-f]{6}$/i.test(a)) document.documentElement.style.setProperty("--accent", a);
       })();
     </script>
     %sveltekit.head%

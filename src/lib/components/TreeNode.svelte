@@ -155,7 +155,6 @@
   ondragend={() => app.endDrag()}
   onkeydown={(e) => {
     if (e.key === "Enter") onClick();
-    if (e.key === "F2") app.renamingPath = entry.path;
     if (e.key === "Delete") app.removeMany(app.selectionFor(entry.path));
     if (e.key === "Escape") app.focusEditor();
     // N: new note here, Shift+N: new folder here. By physical key, so it works in any layout.

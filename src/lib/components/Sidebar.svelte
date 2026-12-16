@@ -3,10 +3,12 @@
   import { onMount } from "svelte";
   import { SquarePen, FolderPlus, ArrowDownAZ, ArrowUpAZ, ChevronsDownUp, ChevronsUpDown, GalleryVertical } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
+  import { hotkeys } from "$lib/hotkeys.svelte";
   import { FileText, Folder } from "@lucide/svelte";
   import { api, baseName, displayName } from "$lib/api";
   import { emptyAreaMenu } from "$lib/menus";
   import TreeNode from "./TreeNode.svelte";
+  import Logo from "./Logo.svelte";
 
   let roots = $derived(
     [...app.tree].sort(
@@ -114,10 +116,10 @@
 <aside class="sidebar">
   {#if app.sidebarMode === "files"}
     <div class="actions">
-      <button class="icon-btn" aria-label="New note" title="New note (Ctrl+N)" onclick={() => app.newNote()}>
+      <button class="icon-btn" aria-label="New note" title={hotkeys.hint("New note", "newNote")} onclick={() => app.newNote()}>
         <SquarePen size={16} strokeWidth={1.75} />
       </button>
-      <button class="icon-btn" aria-label="New folder" title="New folder" onclick={() => app.newFolder()}>
+      <button class="icon-btn" aria-label="New folder" title={hotkeys.hint("New folder", "newFolder")} onclick={() => app.newFolder()}>
         <FolderPlus size={16} strokeWidth={1.75} />
       </button>
       <button
@@ -203,17 +205,7 @@
   {/if}
 
   <footer class="foot">
-    <svg class="brand" viewBox="58 29 146 211" aria-hidden="true">
-      <path
-        d="M146 100 V170 C146 232 76 236 76 196 C76 164 124 156 186 150"
-        fill="none"
-        stroke="#3fb0b8"
-        stroke-width="30"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-      <circle cx="146" cy="52" r="20" fill="var(--accent)" />
-    </svg>
+    <Logo height={18} />
     <span class="app-name">Jotsy</span>
     {#if app.update}
       {@const { version, url } = app.update}
@@ -355,11 +347,6 @@
     padding: 0 var(--gap-2) 0 var(--gap-4);
     flex: none;
     border-top: 1px solid var(--border);
-  }
-  .brand {
-    height: 18px;
-    width: auto;
-    flex: none;
   }
   .app-name {
     flex: 1;

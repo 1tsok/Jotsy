@@ -712,11 +712,11 @@ pub fn search_notes(app: AppHandle, state: State<VaultState>, query: String) -> 
     Ok(hits)
 }
 
-/// Opens a web link in the default browser. Only plain http(s) links, so a note can't launch
+/// Opens a web or email link in its default app. Only http(s) and mailto links, so a note can't launch
 /// local programs or files this way.
 #[tauri::command]
 pub fn open_url(url: String) -> CmdResult<()> {
-    let ok = (url.starts_with("https://") || url.starts_with("http://"))
+    let ok = ["https://", "http://", "mailto:"].iter().any(|p| url.starts_with(p))
         && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
     if !ok {
         return Err("Not a web link".into());

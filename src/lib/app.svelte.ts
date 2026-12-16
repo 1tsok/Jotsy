@@ -23,6 +23,7 @@ import { setLanguagePicker } from "./codelang";
 import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
 import { isNewer, type Release } from "./updates";
+import { DEFAULT_ACCENT } from "./accents";
 
 export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
@@ -65,6 +66,8 @@ interface Session {
 }
 
 const SESSION_KEY = "jotsy.session";
+/** Also read in app.html, before the first paint. */
+const ACCENT_KEY = "jotsy.accent";
 
 class AppStore {
   // Vault
@@ -120,10 +123,12 @@ class AppStore {
   /** Images no note links to, as of the last check. Marks the menu button and its Clean item. */
   unusedImages = $state(0);
   settingsOpen = $state(false);
-  shortcutsOpen = $state(false);
+  aboutOpen = $state(false);
   ctx = $state<ContextMenuState | null>(null);
   modal = $state<Modal | null>(null);
   theme = $state<Theme>((localStorage.getItem("jotsy.theme") as Theme) || "system");
+  /** The accent color as #rrggbb. */
+  accent = $state(localStorage.getItem(ACCENT_KEY) ?? DEFAULT_ACCENT);
   /** A release newer than the running version; null when there is none or the check failed. */
   update = $state<Release | null>(null);
 
@@ -171,10 +176,15 @@ class AppStore {
     });
   }
 
-  /** Asks GitHub once per start. A failure (offline, rate limit) just leaves the plain version. */
-  async checkForUpdate() {
+  /**
+   * Looks for a newer release: once per start, and from Settings. False when GitHub gave no
+   * answer (offline, rate limit); what was known before stays then.
+   */
+  async checkForUpdate(): Promise<boolean> {
     const latest = await api.latestRelease().catch(() => null);
-    this.update = latest && isNewer(latest.version, __APP_VERSION__) ? latest : null;
+    if (!latest) return false;
+    this.update = isNewer(latest.version, __APP_VERSION__) ? latest : null;
+    return true;
   }
 
   // ---------- Session ----------
@@ -703,7 +713,7 @@ class AppStore {
 
   /** Shows notes dropped on the window, each in its own tab; the last one ends up active. */
   async openDropped({ paths, error }: DropResult) {
-    this.menuOpen = this.settingsOpen = this.shortcutsOpen = false;
+    this.menuOpen = this.settingsOpen = this.aboutOpen = false;
     this.ctx = null;
     if (paths.length) await this.refreshTree();
     for (const path of paths) {
@@ -1258,6 +1268,12 @@ class AppStore {
     const t =
       this.theme === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : this.theme;
     document.documentElement.dataset.theme = t;
+  }
+
+  setAccent(color: string) {
+    this.accent = color;
+    localStorage.setItem(ACCENT_KEY, color);
+    document.documentElement.style.setProperty("--accent", color);
   }
 
   // ---------- Errors ----------

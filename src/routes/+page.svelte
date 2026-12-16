@@ -13,6 +13,7 @@
   import { isExternal } from "$lib/api";
   import { watchFileDrops } from "$lib/filedrop";
   import { appWindow } from "$lib/window";
+  import { comboOf, hotkeys, type CommandId } from "$lib/hotkeys.svelte";
 
   /** Below this width a drag snaps the sidebar closed. */
   const SNAP_CLOSE_PX = 120;
@@ -66,57 +67,63 @@
     };
   });
 
-  function onKey(e: KeyboardEvent) {
-    // Nothing runs behind a dialog, the settings or a context menu.
-    if (app.modal || app.settingsOpen || app.shortcutsOpen || app.ctx) return;
-    if (e.key === "F2" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-      // Rename the selected item, or the open note when focus is in the editor.
-      const target = app.selectedPath ?? (app.active && !isExternal(app.active) ? app.active : null);
-      if (target && !(e.target as HTMLElement).closest("input, textarea")) {
-        e.preventDefault();
-        app.sidebarOpen = true;
-        app.sidebarMode = "files";
-        app.revealActive();
-        app.renamingPath = target;
-      }
-      return;
-    }
-    if (!e.ctrlKey || e.altKey) return;
-    // Letters by their physical key, so shortcuts also work in the Ukrainian layout.
-    const k = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
-    const plain = !e.shiftKey;
-    const handled = () => e.preventDefault();
-
-    if (k === "n" && plain) (handled(), app.newNote());
-    else if (k === "n" && e.shiftKey) (handled(), app.newFolder());
-    else if (k === "e" && e.shiftKey) (handled(), app.focusTree());
-    else if (k === "t" && plain) (handled(), app.newNote("", { newTab: true }));
-    else if (k === "o" && plain) (handled(), app.openFile());
-    else if (k === "s" && plain) (handled(), app.saveNow());
-    else if (k === "s" && e.shiftKey) (handled(), app.saveAs());
-    else if (k === "f" && e.shiftKey) {
-      handled();
+  /** Commands that work anywhere in the window; the rest belong to the editor. */
+  const commands: Partial<Record<CommandId, () => unknown>> = {
+    newNote: () => app.newNote(),
+    newFolder: () => app.newFolder(),
+    newTab: () => app.newNote("", { newTab: true }),
+    closeTab: () => app.active && app.close(app.active),
+    nextTab: () => stepTab(1),
+    prevTab: () => stepTab(-1),
+    openFile: () => app.openFile(),
+    save: () => app.saveNow(),
+    saveAs: () => app.saveAs(),
+    searchNotes: () => {
       app.sidebarOpen = true;
       app.sidebarMode = "search";
-    } else if (k === "w" && plain) {
-      handled();
-      if (app.active) app.close(app.active);
-    } else if (k === "tab" && app.tabs.length > 1 && app.active) {
-      handled();
-      const i = app.tabs.indexOf(app.active);
-      const step = e.shiftKey ? -1 : 1;
-      app.open(app.tabs[(i + step + app.tabs.length) % app.tabs.length]);
-    } else if (e.key === "\\") {
-      handled();
-      app.sidebarOpen = !app.sidebarOpen;
-    } else if (e.key === ",") {
-      handled();
-      app.settingsOpen = true;
-    }
+    },
+    focusTree: () => app.focusTree(),
+    toggleSidebar: () => (app.sidebarOpen = !app.sidebarOpen),
+    settings: () => (app.settingsOpen = true),
+  };
+
+  function stepTab(step: number) {
+    if (app.tabs.length < 2 || !app.active) return;
+    const i = app.tabs.indexOf(app.active);
+    app.open(app.tabs[(i + step + app.tabs.length) % app.tabs.length]);
+  }
+
+  /** Renames the focused or selected item, or the open note when focus is in the editor. */
+  function rename(from: HTMLElement) {
+    const row = from.closest<HTMLElement>(".row[data-path]")?.dataset.path;
+    const target = row ?? app.selectedPath ?? (app.active && !isExternal(app.active) ? app.active : null);
+    if (!target) return;
+    app.sidebarOpen = true;
+    app.sidebarMode = "files";
+    app.revealActive();
+    app.renamingPath = target;
+  }
+
+  /** Runs before the editor sees the key, so a hotkey wins over the editor's own keys. */
+  function onKey(e: KeyboardEvent) {
+    // Nothing runs behind a dialog, the settings or a context menu.
+    if (app.modal || app.settingsOpen || app.aboutOpen || app.ctx) return;
+    const from = e.target instanceof HTMLElement ? e.target : document.body;
+    // Keys typed while renaming belong to the name field.
+    if (from.closest(".row[data-path] input")) return;
+    const combo = comboOf(e);
+    const id = hotkeys.command(combo);
+    if (id === "rename") {
+      if (from.closest("input, textarea")) return;
+      rename(from);
+    } else if (id && commands[id]) commands[id]();
+    else if (!hotkeys.isFreed(combo)) return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 </script>
 
-<svelte:window onkeydown={onKey} onresize={fitSidebar} />
+<svelte:window onkeydowncapture={onKey} onresize={fitSidebar} />
 
 <div class="app" style:--sidebar-w="{app.sidebarWidth}px">
   <TopStrip />

@@ -1,0 +1,239 @@
+<script lang="ts" module>
+  type Section = "general" | "appearance" | "hotkeys";
+  /** The section shown last, so reopening Settings returns to it. */
+  let lastSection: Section = "general";
+</script>
+
+<script lang="ts">
+  // Contents of the Settings dialog: sections on the left, their options on the right.
+  import { Settings2, Palette, Keyboard, Check } from "@lucide/svelte";
+  import type { Component } from "svelte";
+  import { app, type Theme } from "$lib/app.svelte";
+  import { api } from "$lib/api";
+  import { ACCENTS } from "$lib/accents";
+  import HotkeySettings from "./HotkeySettings.svelte";
+
+  const sections: { id: Section; label: string; icon: Component<{ size?: number; strokeWidth?: number }> }[] = [
+    { id: "general", label: "General", icon: Settings2 },
+    { id: "appearance", label: "Appearance", icon: Palette },
+    { id: "hotkeys", label: "Hotkeys", icon: Keyboard },
+  ];
+  let section = $state(lastSection);
+
+  function show(id: Section) {
+    section = lastSection = id;
+  }
+
+  const themes: { value: Theme; label: string }[] = [
+    { value: "system", label: "System" },
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ];
+
+  let vaultRoot = $state("");
+  api.vaultInfo().then(
+    (v) => (vaultRoot = v.root),
+    (e) => app.fail(e),
+  );
+
+  let check = $state<"idle" | "checking" | "ok" | "failed">("idle");
+  const updateNote = $derived(
+    check === "checking"
+      ? "Checking…"
+      : check === "failed"
+        ? "Couldn't check for updates. Try again later."
+        : app.update
+          ? `Version ${app.update.version} is available.`
+          : check === "ok"
+            ? "You're up to date."
+            : "",
+  );
+
+  async function checkForUpdates() {
+    if (check === "checking") return;
+    check = "checking";
+    check = (await app.checkForUpdate()) ? "ok" : "failed";
+  }
+</script>
+
+<div class="columns">
+  <nav aria-label="Settings sections">
+    {#each sections as { id, label, icon: Icon }}
+      <button class:on={section === id} aria-current={section === id ? "page" : undefined} onclick={() => show(id)}>
+        <Icon size={16} strokeWidth={1.75} />{label}
+      </button>
+    {/each}
+  </nav>
+  {#key section}
+    <div class="scroll">
+      {#if section === "general"}
+        <div class="field">
+          <div class="text">
+            <span>Version {__APP_VERSION__}</span>
+            {#if updateNote}<span class="hint" role="status">{updateNote}</span>{/if}
+          </div>
+          {#if app.update}
+            {@const { url } = app.update}
+            <button class="btn" onclick={() => void api.openUrl(url).catch((e) => app.fail(e))}>Get the update</button>
+          {:else}
+            <button class="btn" onclick={checkForUpdates}>Check for updates</button>
+          {/if}
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Vault folder</span>
+            <span class="path">{vaultRoot}</span>
+            <span class="hint">Put this folder in OneDrive, Dropbox or Google Drive to sync it.</span>
+          </div>
+          <button class="btn" onclick={() => app.reveal("")}>Open</button>
+        </div>
+      {:else if section === "appearance"}
+        <div class="field">
+          <span class="text">Theme</span>
+          <div class="seg" role="radiogroup" aria-label="Theme">
+            {#each themes as t}
+              <button role="radio" aria-checked={app.theme === t.value} class:on={app.theme === t.value} onclick={() => app.setTheme(t.value)}>
+                {t.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Accent color</span>
+            <span class="hint">For checkboxes and selection.</span>
+          </div>
+          <div class="swatches" role="radiogroup" aria-label="Accent color">
+            {#each ACCENTS as { name, color }}
+              <button
+                role="radio"
+                aria-checked={app.accent === color}
+                aria-label={name}
+                title={name}
+                style:background={color}
+                onclick={() => app.setAccent(color)}
+              >
+                {#if app.accent === color}<Check size={14} strokeWidth={3} />{/if}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {:else}
+        <HotkeySettings />
+      {/if}
+    </div>
+  {/key}
+</div>
+
+<style>
+  .columns {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    gap: var(--gap-6);
+    margin-top: var(--gap-2);
+  }
+  nav {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    gap: 2px;
+    width: 148px;
+    margin-left: calc(-1 * var(--gap-2));
+  }
+  nav button {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-2);
+    height: 30px;
+    padding: 0 var(--gap-2);
+    border-radius: var(--radius-sm);
+    color: var(--text-2);
+  }
+  nav button:hover {
+    background: var(--hover);
+  }
+  nav button.on {
+    background: var(--selected);
+    color: var(--text-1);
+  }
+  .scroll {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    margin-right: calc(-1 * var(--gap-4));
+    padding-right: var(--gap-4);
+  }
+  .field {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-4);
+    padding: var(--gap-3) 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .field:first-child {
+    padding-top: 0;
+  }
+  .field:last-child {
+    border-bottom: 0;
+  }
+  .text {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: 2px;
+    min-width: 0;
+  }
+  .hint {
+    color: var(--text-3);
+    font-size: var(--fs-small);
+  }
+  .path {
+    color: var(--text-2);
+    font-size: var(--fs-small);
+    user-select: text;
+    overflow-wrap: anywhere;
+  }
+  .btn {
+    flex: none;
+    height: 30px;
+    padding: 0 var(--gap-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+  }
+  .btn:hover {
+    background: var(--hover);
+  }
+  .seg {
+    display: inline-flex;
+    padding: 2px;
+    gap: 2px;
+    background: var(--hover);
+    border-radius: var(--radius);
+  }
+  .seg button {
+    height: 28px;
+    padding: 0 var(--gap-3);
+    border-radius: var(--radius-sm);
+    color: var(--text-2);
+  }
+  .seg button.on {
+    background: var(--bg-editor);
+    color: var(--text-1);
+    box-shadow: 0 0 0 1px var(--border);
+  }
+  .swatches {
+    display: flex;
+    flex: none;
+    gap: 6px;
+  }
+  .swatches button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    color: #fff;
+  }
+</style>

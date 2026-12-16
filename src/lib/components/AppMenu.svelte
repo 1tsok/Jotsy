@@ -1,23 +1,10 @@
 <script lang="ts">
   // Popover opened from the menu button in the top-left corner.
+  // Only for what has no button of its own elsewhere, so it stays short.
   import { onMount } from "svelte";
-  import { appWindow } from "$lib/window";
-  import {
-    SquarePen,
-    FolderPlus,
-    FileInput,
-    Save,
-    SaveAll,
-    FolderOpen,
-    Settings,
-    Keyboard,
-    LogOut,
-    TextSearch,
-    Replace,
-    ImageOff,
-  } from "@lucide/svelte";
-  import { openFind, openReplace } from "$lib/editor";
+  import { FileInput, SaveAll, FolderOpen, Settings, ImageOff, Info } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
+  import { hotkeys } from "$lib/hotkeys.svelte";
   import { isTauri } from "$lib/api";
 
   let el: HTMLDivElement;
@@ -45,65 +32,36 @@
 </script>
 
 <div class="menu" role="menu" bind:this={el}>
-  <button role="menuitem" onclick={() => run(() => app.newNote())}>
-    <SquarePen size={16} strokeWidth={1.75} /><span>New note</span><kbd>Ctrl+N</kbd>
-  </button>
-  <button role="menuitem" onclick={() => run(() => app.newFolder())}>
-    <FolderPlus size={16} strokeWidth={1.75} /><span>New folder</span>
-  </button>
-  <div class="sep"></div>
   {#if isTauri}
     <button role="menuitem" onclick={() => run(() => app.openFile())}>
-      <FileInput size={16} strokeWidth={1.75} /><span>Open file…</span><kbd>Ctrl+O</kbd>
+      <FileInput size={16} strokeWidth={1.75} /><span>Open file…</span><kbd>{hotkeys.key("openFile")}</kbd>
     </button>
-  {/if}
-  {#if app.active}
-    <button role="menuitem" onclick={() => run(() => app.saveNow())}>
-      <Save size={16} strokeWidth={1.75} /><span>Save</span><kbd>Ctrl+S</kbd>
-    </button>
-    {#if isTauri}
+    {#if app.active}
       <button role="menuitem" onclick={() => run(() => app.saveAs())}>
-        <SaveAll size={16} strokeWidth={1.75} /><span>Save as…</span><kbd>Ctrl+Shift+S</kbd>
+        <SaveAll size={16} strokeWidth={1.75} /><span>Save as…</span><kbd>{hotkeys.key("saveAs")}</kbd>
       </button>
     {/if}
+    <div class="sep"></div>
   {/if}
   <button role="menuitem" onclick={() => run(() => app.reveal(""))}>
     <FolderOpen size={16} strokeWidth={1.75} /><span>Open vault folder</span>
   </button>
-  {#if app.active}
-    <div class="sep"></div>
-    <button role="menuitem" onclick={() => run(() => app.view && openFind(app.view))}>
-      <TextSearch size={16} strokeWidth={1.75} /><span>Find in note</span><kbd>Ctrl+F</kbd>
-    </button>
-    <button role="menuitem" onclick={() => run(() => app.view && openReplace(app.view))}>
-      <Replace size={16} strokeWidth={1.75} /><span>Replace in note</span><kbd>Ctrl+H</kbd>
+  {#if app.unusedImages}
+    <button role="menuitem" onclick={() => run(() => app.cleanUnusedImages())}>
+      <div class="icon">
+        <ImageOff size={16} strokeWidth={1.75} />
+        <div class="dot"></div>
+      </div>
+      <span>Clean unused images…</span>
+      <div class="count">{app.unusedImages}</div>
     </button>
   {/if}
   <div class="sep"></div>
-  <button role="menuitem" onclick={() => run(() => app.cleanUnusedImages())}>
-    <div class="icon">
-      <ImageOff size={16} strokeWidth={1.75} />
-      {#if app.unusedImages}<div class="dot"></div>{/if}
-    </div>
-    <span>Clean unused images…</span>
-    {#if app.unusedImages}<div class="count">{app.unusedImages}</div>{/if}
-  </button>
-  <div class="sep"></div>
   <button role="menuitem" onclick={() => run(() => (app.settingsOpen = true))}>
-    <Settings size={16} strokeWidth={1.75} /><span>Settings</span><kbd>Ctrl+,</kbd>
+    <Settings size={16} strokeWidth={1.75} /><span>Settings</span><kbd>{hotkeys.key("settings")}</kbd>
   </button>
-  <button role="menuitem" onclick={() => run(() => (app.shortcutsOpen = true))}>
-    <Keyboard size={16} strokeWidth={1.75} /><span>Keyboard shortcuts</span>
-  </button>
-  <div class="sep"></div>
-  <button
-    role="menuitem"
-    onclick={() =>
-      run(async () => {
-        appWindow.close();
-      })}
-  >
-    <LogOut size={16} strokeWidth={1.75} /><span>Quit</span>
+  <button role="menuitem" onclick={() => run(() => (app.aboutOpen = true))}>
+    <Info size={16} strokeWidth={1.75} /><span>About</span>
   </button>
 </div>
 

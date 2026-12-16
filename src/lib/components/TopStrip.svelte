@@ -8,6 +8,7 @@
   import SidebarIcon from "./SidebarIcon.svelte";
   import TabGroup from "./TabGroup.svelte";
   import { app } from "$lib/app.svelte";
+  import { hotkeys } from "$lib/hotkeys.svelte";
   import AppMenu from "./AppMenu.svelte";
 
   let maximized = $state(false);
@@ -44,7 +45,7 @@
         class="icon-btn"
         class:active={app.sidebarMode === "search"}
         aria-label="Search notes"
-        title="Search notes (Ctrl+Shift+F)"
+        title={hotkeys.hint("Search notes", "searchNotes")}
         onclick={toggleSearch}
       >
         <Search size={16} strokeWidth={1.75} />
@@ -54,7 +55,7 @@
     <button
       class="icon-btn"
       aria-label={app.sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-      title={app.sidebarOpen ? "Hide sidebar (Ctrl+\\)" : "Show sidebar (Ctrl+\\)"}
+      title={hotkeys.hint(app.sidebarOpen ? "Hide sidebar" : "Show sidebar", "toggleSidebar")}
       onclick={() => (app.sidebarOpen = !app.sidebarOpen)}
     >
       <SidebarIcon open={app.sidebarOpen} />
@@ -69,7 +70,7 @@
       onClose={(p) => app.close(p)}
       onMove={(p, i) => app.moveTab(p, i)}
       onNew={() => app.newNote("", { newTab: true })}
-      newTitle="New tab (Ctrl+T)"
+      newTitle={hotkeys.hint("New tab", "newTab")}
     />
     {#if app.splitPath}
       <div class="split-tabs" style:width="{app.splitWidth}px" data-tauri-drag-region>

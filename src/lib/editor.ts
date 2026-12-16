@@ -28,6 +28,7 @@ import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
 import { api } from "./api";
+import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
 
 /** Marks transactions copied from the other pane of a split, so they aren't echoed back. */
@@ -431,8 +432,8 @@ export function setParagraph(kind: ParagraphKind): Command {
 
 // ---------- Insert blocks ----------
 
-// Ctrl+B / I / E in a table cell format it just like text in the note.
-setCellKeyCommands({ b: wrapWith("**"), i: wrapWith("*"), e: wrapWith("`") });
+// The format hotkeys in a table cell format it just like text in the note.
+setCellKeyCommands({ bold: wrapWith("**"), italic: wrapWith("*"), code: wrapWith("`") });
 
 export type BlockKind = "callout" | "code" | "rule" | "table";
 
@@ -1070,19 +1071,23 @@ const newlineOutsideMarks = outsideMarks(
 );
 const softBreakOutsideMarks = outsideMarks((view) => softBreakInList(view) || insertNewlineAndIndent(view));
 
+/** Runs the one of `commands` whose hotkey was pressed. */
+function runHotkey(commands: Partial<Record<CommandId, (view: EditorView) => boolean>>) {
+  return (view: EditorView, e: KeyboardEvent) => {
+    const id = hotkeys.command(comboOf(e));
+    return (id && commands[id]?.(view)) || false;
+  };
+}
+
 const formatKeys = Prec.highest(
   keymap.of([
     { key: "Enter", run: newlineOutsideMarks },
     { key: "Enter", run: newItemFromContinuation },
     { key: "Shift-Enter", run: softBreakOutsideMarks },
     { key: "Shift-Enter", run: softBreakInList },
-    { key: "Mod-b", run: wrapWith("**") },
-    { key: "Mod-i", run: wrapWith("*") },
-    { key: "Mod-e", run: wrapWith("`") },
-    // Replaces CodeMirror's "select next occurrence" on Ctrl+D.
-    { key: "Mod-d", run: toggleDone },
-    { key: "Mod-f", run: openFind, scope: "editor search-panel" },
-    { key: "Mod-h", run: openReplace, scope: "editor search-panel" },
+    // Before CodeMirror's own keys, so a hotkey wins over what it has on the same combination.
+    { any: runHotkey({ bold: wrapWith("**"), italic: wrapWith("*"), code: wrapWith("`"), done: toggleDone }) },
+    { any: runHotkey({ find: openFind, replace: openReplace }), scope: "editor search-panel" },
   ]),
 );
 
@@ -1123,11 +1128,11 @@ function openFindPanel(view: EditorView, replace: boolean): boolean {
   return true;
 }
 
-/** Ctrl+F: find in note. */
+/** Find in note. */
 export function openFind(view: EditorView): boolean {
   return openFindPanel(view, false);
 }
-/** Ctrl+H: find and replace in note. */
+/** Find and replace in note. */
 export function openReplace(view: EditorView): boolean {
   return openFindPanel(view, true);
 }

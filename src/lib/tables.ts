@@ -9,6 +9,7 @@ import { EditorView, WidgetType, keymap } from "@codemirror/view";
 import { redo, undo } from "@codemirror/commands";
 import type { SyntaxNode } from "@lezer/common";
 import { copyText } from "./api";
+import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import {
   deleteColumn,
   deleteRow,
@@ -164,9 +165,9 @@ function cellMarkdown(el: Node): string {
 }
 
 type Command = (view: EditorView) => boolean;
-/** Bold, italic and code for Ctrl+B / I / E in a cell: the editor's own commands, set by editor.ts. */
-let cellKeyCommands: Partial<Record<"b" | "i" | "e", Command>> = {};
-export function setCellKeyCommands(c: Partial<Record<"b" | "i" | "e", Command>>) {
+/** Bold, italic and code in a cell: the editor's own commands by hotkey, set by editor.ts. */
+let cellKeyCommands: Partial<Record<CommandId, Command>> = {};
+export function setCellKeyCommands(c: Partial<Record<CommandId, Command>>) {
   cellKeyCommands = c;
 }
 
@@ -682,6 +683,16 @@ class TableView {
       e.stopPropagation();
     };
 
+    const id = hotkeys.command(comboOf(e));
+    const format = id && cellKeyCommands[id];
+    if (format) {
+      if (this.isBlock()) return;
+      done();
+      const sel = caretOffset(cell);
+      if (sel) this.formatCell(cell, format, sel);
+      return;
+    }
+
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       // Letters by their physical key, so shortcuts work in any keyboard layout.
       const k = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
@@ -695,12 +706,6 @@ class TableView {
       }
       if (k === "z" && !e.shiftKey) (done(), this.clearBlock(), undo(this.view));
       else if ((k === "z" && e.shiftKey) || k === "y") (done(), this.clearBlock(), redo(this.view));
-      else if ((k === "b" || k === "i" || k === "e") && !e.shiftKey && !this.isBlock()) {
-        done();
-        const cmd = cellKeyCommands[k];
-        const sel = caretOffset(cell);
-        if (cmd && sel) this.formatCell(cell, cmd, sel);
-      }
       return;
     }
     if (e.altKey) return;

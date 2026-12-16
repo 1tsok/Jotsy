@@ -4,6 +4,7 @@
   import { EditorView } from "@codemirror/view";
   import { ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
+  import { hotkeys } from "$lib/hotkeys.svelte";
   import { displayName, fileKind, crumbParts, clipboardContents } from "$lib/api";
   import { editorMenu, placeCursorForMenu } from "$lib/menus";
   import SplitPane from "./SplitPane.svelte";
@@ -59,7 +60,7 @@
           <button class="new-note" onclick={() => app.newNote()}>
             <SquarePen size={16} strokeWidth={1.75} />
             <span>New note</span>
-            <kbd>Ctrl + N</kbd>
+            {#if hotkeys.key("newNote")}<kbd>{hotkeys.key("newNote").replaceAll("+", " + ")}</kbd>{/if}
           </button>
         </div>
       {/if}
