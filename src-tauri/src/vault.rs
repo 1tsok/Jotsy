@@ -409,7 +409,8 @@ pub fn reveal_attachment(app: AppHandle, state: State<VaultState>, name: String)
 }
 
 /// Attachment files no note in the vault mentions by name.
-#[tauri::command]
+/// Reads every note, and runs in the background too, so it stays off the main thread.
+#[tauri::command(async)]
 pub fn unused_attachments(app: AppHandle, state: State<VaultState>) -> CmdResult<Vec<String>> {
     let r = root(&app, &state)?;
     let Ok(items) = fs::read_dir(r.join(ATTACHMENTS)) else { return Ok(vec![]) };

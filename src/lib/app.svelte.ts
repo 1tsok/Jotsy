@@ -117,6 +117,8 @@ class AppStore {
 
   // Overlays
   menuOpen = $state(false);
+  /** Images no note links to, as of the last check. Marks the menu button and its Clean item. */
+  unusedImages = $state(0);
   settingsOpen = $state(false);
   shortcutsOpen = $state(false);
   ctx = $state<ContextMenuState | null>(null);
@@ -149,6 +151,7 @@ class AppStore {
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
     await this.refreshTree();
+    void this.checkUnusedImages();
 
     // A note window opened with "Open in new window" shows just that note.
     const note = new URLSearchParams(location.search).get("note");
@@ -1134,12 +1137,28 @@ class AppStore {
 
   // ---------- Images ----------
 
+  private unusedSeq = 0;
+
+  /** Recounts the unused images. A failure keeps the last count: nobody asked for this check. */
+  async checkUnusedImages() {
+    const seq = ++this.unusedSeq;
+    try {
+      await this.flush();
+      const names = await api.unusedAttachments();
+      if (seq === this.unusedSeq) this.unusedImages = names.length;
+    } catch {
+      // Clean unused images reports the error when it's used.
+    }
+  }
+
   /** Moves images no note links to into the Recycle Bin, after asking. */
   async cleanUnusedImages() {
     try {
       // Links typed or deleted a moment ago must be on disk before the scan.
       await this.flush();
       const names = await api.unusedAttachments();
+      this.unusedSeq++; // This count is newer than any check still running.
+      this.unusedImages = names.length;
       if (!names.length) {
         this.fail("No unused images.");
         return;
@@ -1153,7 +1172,8 @@ class AppStore {
         confirmLabel: "Move to Recycle Bin",
         danger: true,
       });
-      if (ok) await api.trashAttachments(names);
+      if (!ok) return;
+      await api.trashAttachments(names).finally(() => this.checkUnusedImages());
     } catch (e) {
       this.fail(e);
     }

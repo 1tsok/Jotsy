@@ -31,6 +31,7 @@
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
     el.querySelector("button")?.focus();
+    void app.checkUnusedImages();
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
@@ -80,7 +81,12 @@
   {/if}
   <div class="sep"></div>
   <button role="menuitem" onclick={() => run(() => app.cleanUnusedImages())}>
-    <ImageOff size={16} strokeWidth={1.75} /><span>Clean unused images…</span>
+    <div class="icon">
+      <ImageOff size={16} strokeWidth={1.75} />
+      {#if app.unusedImages}<div class="dot"></div>{/if}
+    </div>
+    <span>Clean unused images…</span>
+    {#if app.unusedImages}<div class="count">{app.unusedImages}</div>{/if}
   </button>
   <div class="sep"></div>
   <button role="menuitem" onclick={() => run(() => (app.settingsOpen = true))}>
@@ -141,6 +147,29 @@
     font-family: var(--font-ui);
     font-size: var(--fs-small);
     color: var(--text-3);
+  }
+  .icon {
+    position: relative;
+    display: flex;
+    flex: none;
+  }
+  .dot {
+    position: absolute;
+    top: -2px;
+    right: -3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .count {
+    flex: none;
+    padding: 0 7px;
+    border-radius: 9px;
+    font-size: var(--fs-small);
+    line-height: 18px;
+    color: var(--text-2);
+    background: var(--chip);
   }
   .sep {
     height: 1px;

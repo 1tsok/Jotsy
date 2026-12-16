@@ -30,13 +30,14 @@
 <header class="strip">
   <div class="left" class:collapsed={!app.sidebarOpen} data-tauri-drag-region>
     <button
-      class="icon-btn"
+      class="icon-btn menu-btn"
       class:active={app.menuOpen}
       aria-label="Menu"
       title="Menu"
       onclick={() => (app.menuOpen = !app.menuOpen)}
     >
       <TextAlignStart size={16} strokeWidth={1.75} />
+      {#if app.unusedImages}<span class="dot"></span>{/if}
     </button>
     {#if app.sidebarOpen}
       <button
@@ -126,6 +127,18 @@
   }
   .left.collapsed {
     width: auto;
+  }
+  .menu-btn {
+    position: relative;
+  }
+  .dot {
+    position: absolute;
+    top: 4px;
+    right: 3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
   }
   .spacer {
     flex: 1;
