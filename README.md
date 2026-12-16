@@ -28,7 +28,7 @@ A lightweight notes editor for Windows 11+, built for fast, short notes across m
 | Storage | Own vault: a folder of plain files, one subfolder per project |
 | Formats | `.md`, `.txt`; later optional `.json`, `.py`, `.mel`, `.csv` |
 | Layout | B1 — no title bar; one top strip (menu, search, sidebar toggle · tabs · window controls); sidebar with actions row, file tree, settings at the bottom; breadcrumbs and status bar in the editor |
-| Distribution | Windows installers via the Tauri bundler: MSI, and a setup .exe (NSIS) for machines without corporate antivirus, which can flag its plugin |
+| Distribution | Windows setup .exe via the Tauri bundler (NSIS). Corporate antivirus can flag its plugin; `npm run tauri build -- --bundles msi` makes an MSI for such machines |
 | Cloud (future) | OneDrive, Google Drive, Dropbox, iCloud |
 
 ## MVP scope
@@ -68,7 +68,7 @@ Requirements: Node.js LTS, Rust (rustup, MSVC toolchain), Visual Studio Build To
 npm install
 npm run tauri dev      # run the app with hot reload
 npm run check          # type-check the frontend
-npm run tauri build    # build the Windows installer (MSI)
+npm run tauri build    # build the Windows installer (setup .exe)
 ```
 
 `npm run dev` alone serves the UI at http://127.0.0.1:1420 with an in-memory sample vault — handy for design work in a browser.
