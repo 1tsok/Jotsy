@@ -22,6 +22,7 @@ import { tags as t } from "@lezer/highlight";
 import { liveMarks, INDENT_PX, inInlineCode, CALLOUT_COLORS } from "./livemarks";
 import { videoPaste } from "./links";
 import { htmlListPaste } from "./pastehtml";
+import { savedTextFacet } from "./changemarks";
 import { autoLanguage, wrapInCodeBlock } from "./codelang";
 import { calloutCompletion } from "./calloutcomplete";
 import { NEW_TABLE } from "./tablemodel";
@@ -1299,6 +1300,8 @@ export async function pickAndInsertImage(view: EditorView) {
 // ---------- State factory ----------
 
 export interface EditorHooks {
+  /** A code file's text as last saved, for its change marks (see changemarks.ts). */
+  savedText?: () => string | null | undefined;
   /** `local` is false for text copied in from elsewhere (the other split pane, the file on disk). */
   onChange: (doc: string, local: boolean) => void;
   onCursor: (line: number, col: number) => void;
@@ -1360,6 +1363,7 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
     findKeys,
     findPanel,
     hooksFacet.of(hooks),
+    savedTextFacet.of(hooks.savedText ?? (() => undefined)),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {

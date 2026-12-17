@@ -28,6 +28,7 @@ import {
   rectangularSelection,
   type BlockInfo,
 } from "@codemirror/view";
+import { changeGutter } from "./changemarks";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
@@ -596,6 +597,7 @@ export function codeFile(name: string, text: string): Extension {
     tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
     numbersConf.of(numbersExt(showNumbers)),
+    changeGutter,
     guidesConf.of(guidesExt(showGuides)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),

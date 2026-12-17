@@ -18,6 +18,7 @@ import {
   type SearchHit,
   type DropResult,
 } from "./api";
+import { refreshChanges } from "./changemarks";
 import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
 import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
@@ -61,6 +62,24 @@ export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
 
 const SAVE_DELAY_MS = 500;
+/** A Map that says when an entry is set or deleted. */
+class WatchedMap<K, V> extends Map<K, V> {
+  constructor(private readonly onChange: (key: K) => void) {
+    super();
+  }
+  set(key: K, value: V) {
+    super.set(key, value);
+    // Map's constructor calls set before onChange exists.
+    this.onChange?.(key);
+    return this;
+  }
+  delete(key: K) {
+    const had = super.delete(key);
+    if (had) this.onChange(key);
+    return had;
+  }
+}
+
 const DISK_PREFIX = "disk:";
 /** How many closed tabs Ctrl+Shift+T can bring back. */
 const MAX_CLOSED_TABS = 20;
@@ -270,7 +289,17 @@ class AppStore {
   /** Notes whose last save failed: their edits are still only in memory, and flush retries them. */
   private failed = new Set<string>();
   /** Code files: their text on disk, as last read or written; null if the file isn't on disk. */
-  private savedText = new Map<string, string | null>();
+  /** Changing it redraws the file's change marks, which are worked out against it. */
+  private savedText = new WatchedMap<string, string | null>((path) => this.refreshChangeMarks(path));
+
+  private refreshChangeMarks(path: string) {
+    // Later: the saved text can change while an editor is in the middle of an update.
+    queueMicrotask(() => {
+      const effects = refreshChanges.of(null);
+      if (this.view && this.active === path) this.view.dispatch({ effects });
+      if (this.splitView && this.splitPath === path) this.splitView.dispatch({ effects });
+    });
+  }
   /** Code files with edits not saved yet: they're saved on Ctrl+S only. Marks their tabs. */
   unsaved = new SvelteSet<string>();
   /**
@@ -1451,6 +1480,7 @@ class AppStore {
     const doc: Doc = {
       ref,
       state: createState(text, {
+        savedText: () => this.savedText.get(ref.path),
         onChange: (t, local) => this.changed(ref.path, t, local),
         onCursor: (line, col) => {
           if (this.active === ref.path) this.cursor = { line, col };
@@ -1816,6 +1846,7 @@ class AppStore {
     // The document's own ref, so this state follows its note to a new path too.
     const ref = this.docs.get(path)?.ref ?? { path };
     const st = createState(text, {
+      savedText: () => this.savedText.get(ref.path),
       onChange: (t, local) => this.changed(ref.path, t, local),
       onCursor: () => {},
       onTransactions: (trs) => this.mirror(ref.path, trs, "split"),
