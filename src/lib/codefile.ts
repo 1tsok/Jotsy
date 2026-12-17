@@ -10,13 +10,28 @@ import {
   Prec,
   StateEffect,
   countColumn,
+  type Line,
   type ChangeSpec,
   type Extension,
   type StateCommand,
 } from "@codemirror/state";
-import { EditorView, ViewPlugin, highlightTrailingWhitespace, highlightWhitespace, keymap } from "@codemirror/view";
-import { indentUnit } from "@codemirror/language";
+import {
+  EditorView,
+  ViewPlugin,
+  crosshairCursor,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightTrailingWhitespace,
+  highlightWhitespace,
+  keymap,
+  lineNumbers,
+  rectangularSelection,
+  type BlockInfo,
+} from "@codemirror/view";
+import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
+import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import { fileLanguage } from "./codelang";
 
 const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
@@ -269,9 +284,270 @@ export const refreshWhitespace = (state: EditorState): StateEffect<unknown> | nu
 
 // ---------- Setup ----------
 
+// ---------- Line numbers and wrapping ----------
+
+let showNumbers = true;
+let wrapLines = false;
+const numbersConf = new Compartment();
+const wrapConf = new Compartment();
+
+/**
+ * A click on a line number selects the line, Shift+click up to it, and a drag selects the lines
+ * it passes, each with its line break, as in other code editors.
+ */
+function selectLines(view: EditorView, block: BlockInfo, e: Event): boolean {
+  const me = e as MouseEvent;
+  if (me.button !== 0) return false;
+  const doc = view.state.doc;
+  const start = me.shiftKey ? doc.lineAt(view.state.selection.main.anchor) : doc.lineAt(block.from);
+  const select = (end: Line) => {
+    const after = (l: Line) => (l.number < doc.lines ? doc.line(l.number + 1).from : l.to);
+    view.dispatch({
+      selection: end.number >= start.number ? { anchor: start.from, head: after(end) } : { anchor: after(start), head: end.from },
+      userEvent: "select.pointer",
+    });
+  };
+  select(doc.lineAt(block.from));
+  const move = (m: MouseEvent) => {
+    const at = view.lineBlockAtHeight(Math.max(0, m.clientY - view.documentTop));
+    select(view.state.doc.lineAt(at.from));
+  };
+  const up = () => {
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", up);
+  };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", up);
+  view.focus();
+  return true;
+}
+
+const numbersExt = (on: boolean): Extension =>
+  on ? [lineNumbers({ domEventHandlers: { mousedown: selectLines } }), highlightActiveLineGutter()] : [];
+const wrapExt = (on: boolean): Extension => (on ? EditorView.lineWrapping : []);
+
+/** Sets whether code files show line numbers; see `refreshNumbers` for files already open. */
+export function setLineNumbers(on: boolean) {
+  showNumbers = on;
+}
+export const refreshNumbers = (state: EditorState): StateEffect<unknown> | null =>
+  isCode(state) ? numbersConf.reconfigure(numbersExt(showNumbers)) : null;
+
+/** Sets whether long lines in code files wrap; see `refreshWrap` for files already open. */
+export function setWrapCode(on: boolean) {
+  wrapLines = on;
+}
+export const refreshWrap = (state: EditorState): StateEffect<unknown> | null =>
+  isCode(state) ? wrapConf.reconfigure(wrapExt(wrapLines)) : null;
+
+// Folding arrows: a chevron, turned for a folded block.
+function foldMarker(open: boolean): HTMLElement {
+  const el = document.createElement("span");
+  el.className = open ? "cm-fold-open" : "cm-fold-closed";
+  el.title = open ? "Fold" : "Unfold";
+  el.innerHTML =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+  return el;
+}
+
+// ---------- JSON ----------
+
+class JsonError {
+  constructor(
+    readonly pos: number,
+    readonly message: string,
+  ) {}
+}
+
+/**
+ * Checks JSON the way JSON.parse does, but says where it went wrong: the browser's own message
+ * often has no position.
+ */
+export function checkJson(text: string): { pos: number; message: string } | null {
+  let i = 0;
+  const fail = (message: string): never => {
+    throw new JsonError(i, message);
+  };
+  const ws = () => {
+    while (i < text.length && " \t\n\r".includes(text[i])) i++;
+  };
+  const what = () => (i >= text.length ? "the end" : `“${text[i]}”`);
+  const string = () => {
+    i++;
+    while (text[i] !== '"') {
+      if (i >= text.length) fail("This string has no closing quote");
+      const c = text.charCodeAt(i);
+      if (c < 0x20) fail("A line break or control character in a string");
+      if (text[i] === "\\") {
+        i++;
+        if (text[i] === "u") {
+          if (!/^[0-9a-fA-F]{4}$/.test(text.slice(i + 1, i + 5))) fail("\\u needs four hex digits");
+          i += 4;
+        } else if (!'"\\/bfnrt'.includes(text[i] ?? "")) fail("Unknown escape in a string");
+      }
+      i++;
+    }
+    i++;
+  };
+  const value = (): void => {
+    ws();
+    const c = text[i];
+    if (c === "{") {
+      i++;
+      ws();
+      if (text[i] === "}") return void i++;
+      for (;;) {
+        ws();
+        if (text[i] !== '"') fail(`Expected a name in quotes, found ${what()}`);
+        string();
+        ws();
+        if (text[i] !== ":") fail(`Expected “:”, found ${what()}`);
+        i++;
+        value();
+        ws();
+        if (text[i] === ",") {
+          i++;
+          ws();
+          if (text[i] === "}") fail("A comma before “}”: JSON has no trailing commas");
+          continue;
+        }
+        if (text[i] === "}") return void i++;
+        fail(`Expected “,” or “}”, found ${what()}`);
+      }
+    }
+    if (c === "[") {
+      i++;
+      ws();
+      if (text[i] === "]") return void i++;
+      for (;;) {
+        value();
+        ws();
+        if (text[i] === ",") {
+          i++;
+          ws();
+          if (text[i] === "]") fail("A comma before “]”: JSON has no trailing commas");
+          continue;
+        }
+        if (text[i] === "]") return void i++;
+        fail(`Expected “,” or “]”, found ${what()}`);
+      }
+    }
+    if (c === '"') return string();
+    const literal = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+    literal.lastIndex = i;
+    const m = literal.exec(text);
+    if (!m) fail(`Expected a value, found ${what()}`);
+    i += m![0].length;
+  };
+  try {
+    value();
+    ws();
+    if (i < text.length) fail(`Unexpected ${what()} after the end`);
+    return null;
+  } catch (e) {
+    if (e instanceof JsonError) return { pos: Math.min(e.pos, text.length), message: e.message };
+    throw e;
+  }
+}
+
+/** The problem with a JSON file's text; null when it's valid (or empty). */
+export function jsonProblem(state: EditorState): { pos: number; message: string } | null {
+  const text = state.doc.toString();
+  return text.trim() ? checkJson(text) : null;
+}
+
+const jsonLint: Extension = [
+  linter(
+    (view): Diagnostic[] => {
+      const p = jsonProblem(view.state);
+      if (!p) return [];
+      const len = view.state.doc.length;
+      // The character it stopped at; the last one when it ran out of text.
+      const from = Math.max(0, Math.min(p.pos, len - 1));
+      return [{ from, to: Math.min(from + 1, len), severity: "error", message: p.message }];
+    },
+    { delay: 400 },
+  ),
+  lintGutter(),
+];
+
+export const isJsonName = (name: string) => /\.json$/i.test(name);
+
+const jsonFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
+/** Whether the editor shows a .json file: it gets Format and Minify JSON. */
+export const isJson = (state: EditorState) => state.facet(jsonFacet);
+
+/**
+ * JSON laid out again: indented with `indent` (one level), or on one line when null. Works on
+ * the text, not on parsed values, so big numbers and repeated keys stay exactly as written.
+ * Null when the text isn't valid JSON.
+ */
+export function layoutJson(text: string, indent: string | null): string | null {
+  if (checkJson(text)) return null;
+  let out = "";
+  let depth = 0;
+  const nl = () => (indent === null ? "" : "\n" + indent.repeat(depth));
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === "{" || c === "[") {
+      let j = i + 1;
+      while (/\s/.test(text[j])) j++;
+      if (text[j] === (c === "{" ? "}" : "]")) {
+        out += c + text[j];
+        i = j;
+      } else {
+        depth++;
+        out += c + nl();
+      }
+    } else if (c === "}" || c === "]") {
+      depth--;
+      out += nl() + c;
+    } else if (c === ",") out += "," + nl();
+    else if (c === ":") out += indent === null ? ":" : ": ";
+    else if (!/\s/.test(c)) out += c;
+  }
+  return out;
+}
+
+/** Format JSON (or Minify): one undo step. False with a message when the JSON isn't valid. */
+export function formatJson(view: EditorView, minify = false): string | null {
+  const state = view.state;
+  const text = state.doc.toString();
+  const unit = state.facet(indentUnit);
+  const laid = layoutJson(text, minify ? null : unit);
+  if (laid === null) {
+    const p = jsonProblem(state);
+    return p ? `Can't format: ${p.message} (line ${state.doc.lineAt(p.pos).number}).` : "Can't format: this isn't JSON.";
+  }
+  const out = laid + (text.endsWith("\n") ? "\n" : "");
+  if (out !== text) view.dispatch({ changes: { from: 0, to: text.length, insert: out }, userEvent: "input.format", scrollIntoView: true });
+  return null;
+}
+
 const codeLook = EditorView.theme({
   ".cm-scroller": { fontFamily: "var(--font-mono)" },
-  ".cm-content": { fontSize: "0.9em" },
+  // Code uses the whole width from the left, next to its line numbers, unlike a note's centered column.
+  ".cm-content.cm-content": { fontSize: "0.9em", maxWidth: "none", margin: "0", padding: "0 var(--gap-4) 0 var(--gap-2)" },
+  ".cm-gutters": { backgroundColor: "var(--bg-editor)", border: "none", color: "var(--text-3)", fontSize: "0.82em" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)" },
+  ".cm-foldGutter .cm-gutterElement": { display: "flex", alignItems: "center", justifyContent: "center", width: "14px", cursor: "pointer" },
+  // Arrows show under the pointer; a folded block keeps its arrow.
+  ".cm-fold-open": { opacity: "0", transition: "opacity 0.15s" },
+  ".cm-gutters:hover .cm-fold-open": { opacity: "1" },
+  ".cm-fold-closed": { display: "inline-flex", transform: "rotate(-90deg)", color: "var(--text-1)" },
+  ".cm-foldPlaceholder": { backgroundColor: "var(--hover)", border: "none", color: "var(--text-2)", padding: "0 4px", margin: "0 2px" },
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid var(--border)" },
+  "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "color-mix(in srgb, var(--danger) 25%, transparent)" },
+  ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "wavy underline var(--danger)", textUnderlineOffset: "3px" },
+  ".cm-lint-marker": { width: "0.9em", height: "0.9em" },
+  ".cm-tooltip-lint": { backgroundColor: "var(--bg-popover)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" },
 });
 
 /** The editor setup for the code file `name` holding `text`. */
@@ -298,6 +574,19 @@ export function codeFile(name: string, text: string): Extension {
     indentPicking,
     tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
+    numbersConf.of(numbersExt(showNumbers)),
+    wrapConf.of(wrapExt(wrapLines)),
+    highlightActiveLine(),
+    codeFolding(),
+    foldGutter({ markerDOM: foldMarker }),
+    bracketMatching(),
+    closeBrackets(),
+    indentOnInput(),
+    // Alt+drag selects a column.
+    rectangularSelection(),
+    crosshairCursor(),
+    keymap.of([...closeBracketsKeymap, ...foldKeymap]),
+    isJsonName(name) ? [jsonLint, jsonFacet.of(true)] : [],
     language.of(ready ?? []),
     loader,
     codeLook,

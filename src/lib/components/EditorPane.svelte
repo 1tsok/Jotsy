@@ -104,7 +104,9 @@
         </span>
       {/if}
       <span>{fileKind(app.active)}</span>
-      <span class="push">Ln {app.cursor.line}, Col {app.cursor.col}</span>
+      <button class="stat push" title={hotkeys.hint("Go to line", "goToLine")} onclick={() => app.askGoToLine()}>
+        Ln {app.cursor.line}, Col {app.cursor.col}
+      </button>
       {#if app.indent}
         <button class="stat" title={indentTitle} onclick={onIndentClick}>
           {app.indent.tabs ? "Tabs" : "Spaces"}: {app.indent.size}

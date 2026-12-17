@@ -2,7 +2,7 @@
 
 import type { Command, EditorView } from "@codemirror/view";
 import { EditorSelection, EditorState } from "@codemirror/state";
-import { selectAll } from "@codemirror/commands";
+import { selectAll, toggleComment } from "@codemirror/commands";
 import {
   Check,
   Clapperboard,
@@ -37,6 +37,9 @@ import {
   Code,
   MessageSquare,
   Eraser,
+  MessageSquareCode,
+  Braces,
+  Minimize2,
   List,
   ListOrdered,
   ListTodo,
@@ -86,7 +89,7 @@ import {
   FileSearch,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
-import { isCode, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
+import { isCode, isJson, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
 import { ENCODING_CHOICES, EOL_CHOICES, EOL_LABELS, encodingLabel, sameEncoding, type FileFormat } from "./fileformat";
 import { hotkeys } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
@@ -708,6 +711,23 @@ export function editorMenu(
             shortcut: hotkeys.key("trimWhitespace") || undefined,
             action: () => app.trimWhitespace(view),
           },
+          {
+            label: "Toggle comment",
+            icon: MessageSquareCode,
+            shortcut: "Ctrl+/",
+            action: () => {
+              toggleComment(view);
+              view.focus();
+            },
+          },
+          { label: "Go to line…", icon: ListOrdered, shortcut: hotkeys.key("goToLine") || undefined, action: () => app.askGoToLine() },
+          ...(isJson(view.state)
+            ? [
+                "sep" as const,
+                { label: "Format JSON", icon: Braces, shortcut: hotkeys.key("formatJson") || undefined, action: () => app.formatJson(view) },
+                { label: "Minify JSON", icon: Minimize2, shortcut: hotkeys.key("minifyJson") || undefined, action: () => app.formatJson(view, true) },
+              ]
+            : []),
         ]
       : []),
   ];

@@ -31,7 +31,7 @@ describe("comboOf", () => {
 
 describe("hotkeys", () => {
   it("has no combination on two commands by default", () => {
-    const keys = COMMAND_IDS.map((id) => COMMANDS[id].key);
+    const keys = COMMAND_IDS.map((id) => COMMANDS[id].key).filter(Boolean);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
@@ -84,12 +84,12 @@ describe("in the editor", () => {
   });
 
   it("runs it from new keys, over CodeMirror's own binding there", () => {
-    hotkeys.assign("bold", "Ctrl+G"); // CodeMirror: find next
-    expect(bolded(key("KeyG", ctrl, "g"))).toBe("**word**");
+    hotkeys.assign("bold", "Ctrl+]"); // CodeMirror: indent more
+    expect(bolded(key("BracketRight", ctrl, "]"))).toBe("**word**");
   });
 
   it("no longer runs it from the old ones", () => {
-    hotkeys.assign("bold", "Ctrl+G");
+    hotkeys.assign("bold", "Ctrl+]");
     expect(bolded(key("KeyB", ctrl, "b"))).toBe("word");
   });
 });

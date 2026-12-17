@@ -12,7 +12,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewlineAndIndent } from "@codemirror/commands";
-import { search, searchKeymap, highlightSelectionMatches, openSearchPanel, searchPanelOpen } from "@codemirror/search";
+import { search, searchKeymap, highlightSelectionMatches, openSearchPanel, searchPanelOpen, selectNextOccurrence } from "@codemirror/search";
 import { mount, unmount } from "svelte";
 import FindPanel from "./components/FindPanel.svelte";
 import { HighlightStyle, syntaxHighlighting, syntaxTree, indentUnit } from "@codemirror/language";
@@ -27,7 +27,7 @@ import { NEW_TABLE } from "./tablemodel";
 import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
-import { codeFile, indentSource, isCode } from "./codefile";
+import { codeFile, formatJson, indentSource, isCode } from "./codefile";
 import { api, baseName, isNoteFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
@@ -1093,8 +1093,26 @@ const noteKeys = Prec.highest(
 
 /** In code the formatting hotkeys do nothing, rather than what the browser has on them. */
 const nothing = () => true;
+/** Format JSON or Minify JSON; a message when the text isn't valid JSON. */
+const jsonCommand = (minify: boolean) => (view: EditorView) => {
+  const problem = formatJson(view, minify);
+  if (problem) view.state.facet(hooksFacet)?.onError?.(problem);
+  return true;
+};
+// Notes' formatting keys do nothing in code; the "done" key (Ctrl+D) selects the next match, as in code editors.
 const codeKeys = Prec.highest(
-  keymap.of([{ any: runHotkey({ bold: nothing, italic: nothing, code: nothing, done: nothing }) }]),
+  keymap.of([
+    {
+      any: runHotkey({
+        bold: nothing,
+        italic: nothing,
+        code: nothing,
+        done: selectNextOccurrence,
+        formatJson: jsonCommand(false),
+        minifyJson: jsonCommand(true),
+      }),
+    },
+  ]),
 );
 
 const findKeys = Prec.highest(
@@ -1304,7 +1322,8 @@ const noteMode: Extension = [
 
 const mode = new Compartment();
 const modeFor = (path: string, text: string): Extension =>
-  isNoteFile(path) ? noteMode : [codeFile(baseName(path), text), codeKeys];
+  // Notes always wrap; code files as Settings say (codeFile).
+  isNoteFile(path) ? [noteMode, EditorView.lineWrapping] : [codeFile(baseName(path), text), codeKeys];
 
 /** Switches a state to the mode its file's name calls for. */
 export const modeEffect = (path: string, text: string) => mode.reconfigure(modeFor(path, text));
@@ -1316,7 +1335,6 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
     drawSelection(),
     // Whole words only, so double-clicking a space doesn't light up every other space.
     highlightSelectionMatches({ wholeWords: true }),
-    EditorView.lineWrapping,
     mode.of(modeFor(path, doc)),
     syntaxHighlighting(highlight),
     look,
