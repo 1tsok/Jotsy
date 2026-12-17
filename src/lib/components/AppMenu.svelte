@@ -2,12 +2,14 @@
   // Popover opened from the menu button in the top-left corner.
   // Only for what has no button of its own elsewhere, so it stays short.
   import { onMount } from "svelte";
-  import { FileInput, Save, FilePen, FolderOpen, Settings, ImageOff, Info } from "@lucide/svelte";
-  import { app } from "$lib/app.svelte";
+  import { FileInput, Save, FilePen, FolderOpen, Settings, ImageOff, Info, FileText, History } from "@lucide/svelte";
+  import { app, folderHint } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
   import { isTauri } from "$lib/api";
 
   let el: HTMLDivElement;
+  /** Recent files shown right in the menu; the rest are under "More recent files…". */
+  const RECENT_SHOWN = 5;
 
   onMount(() => {
     const onDown = (e: MouseEvent) => {
@@ -19,6 +21,7 @@
     window.addEventListener("keydown", onKey);
     el.querySelector("button")?.focus();
     void app.checkUnusedImages();
+    if (isTauri) void app.loadRecent();
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
@@ -44,6 +47,22 @@
       <button role="menuitem" onclick={() => run(() => app.saveAs())}>
         <FilePen size={16} strokeWidth={1.75} /><span>Save as…</span><kbd>{hotkeys.key("saveAs")}</kbd>
       </button>
+    {/if}
+    {#if app.recent.length}
+      <div class="sep"></div>
+      <div class="cap">Recent</div>
+      {#each app.recent.slice(0, RECENT_SHOWN) as abs (abs)}
+        <button role="menuitem" title={abs} onclick={() => run(() => app.openRecent(abs))}>
+          <FileText size={16} strokeWidth={1.75} />
+          <span class="name">{abs.split(/[\\/]/).pop()}</span>
+          <span class="where">{folderHint(abs)}</span>
+        </button>
+      {/each}
+      {#if app.recent.length > RECENT_SHOWN}
+        <button role="menuitem" onclick={() => run(() => app.pickRecent())}>
+          <History size={16} strokeWidth={1.75} /><span>More recent files…</span>
+        </button>
+      {/if}
     {/if}
     <div class="sep"></div>
   {/if}
@@ -108,6 +127,27 @@
   }
   span {
     flex: 1;
+  }
+  .cap {
+    padding: var(--gap-1) var(--gap-2) 2px;
+    font-size: var(--fs-small);
+    color: var(--text-3);
+  }
+  .name {
+    flex: none;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .where {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-small);
+    color: var(--text-3);
   }
   kbd {
     font-family: var(--font-ui);

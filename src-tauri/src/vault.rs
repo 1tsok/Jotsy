@@ -30,6 +30,10 @@ const EXT_PREFIX: &str = "ext:";
 /// In the app's data folder: the outside files picked so far, so their tabs can reopen after a
 /// restart. Only this side writes it; the frontend can drop files from it but never add one.
 const OUTSIDE_FILES: &str = "outside-files.json";
+/// In the app's data folder: the outside files opened lately, newest first, for the main menu.
+/// Only this side writes it, so "Open recent" can open nothing the user didn't open before.
+const RECENT_FILES: &str = "recent-files.json";
+const MAX_RECENT: usize = 30;
 /// Folder in the app's data for code files' unsaved edits, kept until Jotsy starts again.
 const UNSAVED: &str = "unsaved";
 /// Vault-root folder holding every pasted or inserted image. Hidden from the tree; notes link
@@ -109,6 +113,58 @@ fn root(app: &AppHandle, state: &State<VaultState>) -> CmdResult<PathBuf> {
 
 fn outside_files(app: &AppHandle) -> CmdResult<PathBuf> {
     Ok(app.path().app_local_data_dir().map_err(err)?.join(OUTSIDE_FILES))
+}
+
+fn recent_store(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_local_data_dir().map_err(err)?.join(RECENT_FILES))
+}
+
+fn read_recent(file: &Path) -> Vec<PathBuf> {
+    fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Puts `path` first in the recent list, once, keeping the newest MAX_RECENT.
+fn bump_recent(list: &mut Vec<PathBuf>, path: &Path) {
+    list.retain(|p| p != path);
+    list.insert(0, path.to_path_buf());
+    list.truncate(MAX_RECENT);
+}
+
+fn remember_recent(app: &AppHandle, path: &Path) -> CmdResult<()> {
+    let file = recent_store(app)?;
+    let mut list = read_recent(&file);
+    bump_recent(&mut list, path);
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).map_err(err)?;
+    }
+    fs::write(&file, serde_json::to_string(&list).map_err(err)?).map_err(err)
+}
+
+/// The outside files opened lately that are still there, newest first (absolute paths).
+#[tauri::command]
+pub fn recent_files(app: AppHandle) -> CmdResult<Vec<String>> {
+    let list = read_recent(&recent_store(&app)?);
+    Ok(list.iter().filter(|p| p.is_file()).map(|p| p.to_string_lossy().to_string()).collect())
+}
+
+/// Opens a file from the recent list: its id, with access granted again. Only paths on the list.
+#[tauri::command]
+pub fn open_recent(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<String> {
+    let abs = PathBuf::from(&path);
+    if !read_recent(&recent_store(&app)?).contains(&abs) {
+        return Err("Not a recent file".into());
+    }
+    if !abs.is_file() {
+        return Err(format!("{path} is no longer there."));
+    }
+    let r = root(&app, &state)?;
+    to_id(&app, &r, &state, &abs)
+}
+
+#[tauri::command]
+pub fn clear_recent(app: AppHandle) -> CmdResult<()> {
+    let file = recent_store(&app)?;
+    if file.exists() { fs::remove_file(file).map_err(err) } else { Ok(()) }
 }
 
 fn read_outside(file: &Path) -> HashSet<PathBuf> {
@@ -192,6 +248,8 @@ fn to_id(app: &AppHandle, root: &Path, state: &State<VaultState>, abs: &Path) ->
         return Ok(rel.to_string_lossy().replace('\\', "/"));
     }
     state.allowed.lock().map_err(err)?.insert(abs.to_path_buf());
+    // Opened from a dialog, Explorer or the recent list: first in "Open recent" now.
+    let _ = remember_recent(app, abs);
     // If this can't be stored, the file still opens; only its tab won't come back after a restart.
     if let Ok(file) = outside_files(app) {
         let mut saved = read_outside(&file);
@@ -1084,6 +1142,20 @@ mod tests {
         for e in open_extensions() {
             assert!(hooks.contains(&format!("${{DO}} \"{e}\"")), "hooks.nsh lacks {e}");
         }
+    }
+
+    #[test]
+    fn keeps_recent_files_newest_first_once() {
+        let mut list = Vec::new();
+        for i in 0..(MAX_RECENT + 5) {
+            bump_recent(&mut list, Path::new(&format!("C:/f{i}.txt")));
+        }
+        assert_eq!(list.len(), MAX_RECENT);
+        assert_eq!(list[0], Path::new(&format!("C:/f{}.txt", MAX_RECENT + 4)));
+        bump_recent(&mut list, Path::new("C:/f20.txt"));
+        assert_eq!(list[0], Path::new("C:/f20.txt"));
+        assert_eq!(list.iter().filter(|p| *p == Path::new("C:/f20.txt")).count(), 1);
+        assert_eq!(list.len(), MAX_RECENT);
     }
 
     #[test]

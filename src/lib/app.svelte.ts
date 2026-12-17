@@ -58,6 +58,12 @@ export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
 
 const SAVE_DELAY_MS = 500;
+const fileName = (abs: string) => abs.split(/[\\/]/).pop() ?? abs;
+/** Where a recent file lives, shortened to its last two folders: "…\shot_010\logs". */
+export function folderHint(abs: string): string {
+  const parts = abs.split(/[\\/]/).slice(0, -1);
+  return parts.length > 3 ? "…\\" + parts.slice(-2).join("\\") : parts.join("\\");
+}
 /** How often a followed log is checked for new lines. */
 const FOLLOW_POLL_MS = 1000;
 const countLines = (s: string) => s.split("\n").length - (s.endsWith("\n") ? 1 : 0);
@@ -869,6 +875,46 @@ class AppStore {
   }
 
   // ---------- Files outside the structure ----------
+
+  // ---------- Recent files ----------
+
+  /** Outside files opened lately, newest first (absolute paths); read when the main menu opens. */
+  recent = $state<string[]>([]);
+
+  async loadRecent() {
+    try {
+      this.recent = await api.recentFiles();
+    } catch {
+      this.recent = [];
+    }
+  }
+
+  async openRecent(abs: string) {
+    try {
+      await this.open(await api.openRecent(abs), { newTab: true });
+    } catch (e) {
+      this.fail(e);
+      void this.loadRecent();
+    }
+  }
+
+  /** "More recent files…": the whole list, searchable, with a way to clear it. */
+  async pickRecent() {
+    await this.loadRecent();
+    const CLEAR = "\0clear";
+    const picked = await this.pick({
+      title: "Recent files",
+      placeholder: "Search recent files",
+      options: [
+        ...this.recent.map((abs) => ({ value: abs, label: fileName(abs), hint: folderHint(abs) })),
+        { value: CLEAR, label: "Clear recent files" },
+      ],
+    });
+    if (picked === CLEAR) {
+      await api.clearRecent().catch((e) => this.fail(e));
+      this.recent = [];
+    } else if (picked) await this.openRecent(picked);
+  }
 
   async openFile() {
     try {
