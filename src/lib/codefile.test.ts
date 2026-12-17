@@ -5,7 +5,19 @@ import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { redo, undo } from "@codemirror/commands";
 import { getIndentUnit, indentUnit, language } from "@codemirror/language";
 import { createState } from "./editor";
-import { chooseIndent, detectIndent, indentIn, isCode, refreshIndent, refreshWhitespace, reindent, trimTrailing } from "./codefile";
+import {
+  chooseIndent,
+  cleanUp,
+  detectIndent,
+  finalNewline,
+  indentIn,
+  isCode,
+  refreshIndent,
+  refreshWhitespace,
+  reindent,
+  trimTrailing,
+  type FinalNewline,
+} from "./codefile";
 import { api, fileKind } from "./api";
 import { app } from "./app.svelte";
 import { editorMenu } from "./menus";
@@ -139,6 +151,41 @@ describe("a code file", () => {
       expect(item().disabled).toBe(true);
       undo(view);
       expect(view.state.doc.toString()).toBe(TEXT);
+    });
+  });
+
+  describe("final newline", () => {
+    const ended = (doc: string, mode: FinalNewline, cursor?: number, path = "a.py") => {
+      open(path, doc);
+      if (cursor !== undefined) view.dispatch({ selection: { anchor: cursor } });
+      const change = finalNewline(view.state, mode, cursor !== undefined);
+      return change ? view.state.update({ changes: change }).state.doc.toString() : doc;
+    };
+
+    it("adds a missing line break, or keeps exactly one", () => {
+      expect(ended("a", "add")).toBe("a\n");
+      expect(ended("a\n\n\n", "add")).toBe("a\n\n\n");
+      expect(ended("a", "one")).toBe("a\n");
+      expect(ended("a\n", "one")).toBe("a\n");
+      expect(ended("a  \n\n \t\n\n", "one")).toBe("a  \n");
+      expect(ended("a\n\n", "off")).toBe("a\n\n");
+    });
+
+    it("leaves empty files, notes, and blank lines being typed in", () => {
+      expect(ended("", "one")).toBe("");
+      expect(ended("\n\n", "one")).toBe("\n\n");
+      expect(ended("- a", "add", undefined, "a.md")).toBe("- a");
+      expect(ended("a\n\n\n", "one", 4)).toBe("a\n\n\n");
+      expect(ended("a\n\n\n", "one", 1)).toBe("a\n");
+    });
+
+    it("cleans up with trimming as one undo step", () => {
+      open("a.py", "a  \nb \n\n\n");
+      view.dispatch({ changes: cleanUp(view.state, { trim: true, newline: "one" })! });
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      undo(view);
+      expect(view.state.doc.toString()).toBe("a  \nb \n\n\n");
+      expect(cleanUp(view.state, { trim: false, newline: "off" })).toBeNull();
     });
   });
 

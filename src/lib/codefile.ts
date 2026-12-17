@@ -1,7 +1,7 @@
 // Files that aren't notes (.json, .py, .log…) open as code: monospace, highlighted by file
 // type, with none of the Markdown preview, keys or menus, which would garble them.
 
-import { Compartment, EditorState, Facet, StateEffect, type ChangeSpec, type Extension } from "@codemirror/state";
+import { ChangeSet, Compartment, EditorState, Facet, StateEffect, type ChangeSpec, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, highlightTrailingWhitespace, highlightWhitespace } from "@codemirror/view";
 import { indentUnit } from "@codemirror/language";
 import { invertedEffects } from "@codemirror/commands";
@@ -140,6 +140,39 @@ export function trimTrailing(state: EditorState, keepCursorLines = false): Chang
     if (end) changes.push({ from: line.from + end.index, to: line.to });
   }
   return changes;
+}
+
+// ---------- Final newline ----------
+
+/** What ends a code file: left as is, a line break added if missing, or exactly one line break. */
+export type FinalNewline = "off" | "add" | "one";
+
+/**
+ * The change that ends a code file the way `mode` says; null if it already does. An empty
+ * file stays empty. With `keepCursorLines`, blank lines at the end with a cursor in them stay.
+ */
+export function finalNewline(state: EditorState, mode: FinalNewline, keepCursorLines = false): ChangeSpec | null {
+  const text = state.doc.toString();
+  if (mode === "off" || !isCode(state) || !text.trim()) return null;
+  const end = text.length;
+  // Line breaks, and blank lines between them, after the last text.
+  let from = /(\n[ \t]*)*$/.exec(text)!.index;
+  const typing = keepCursorLines && state.selection.ranges.some((r) => r.head > from);
+  if (mode === "add" || typing) from = end;
+  if (from === end && text.endsWith("\n")) return null;
+  if (text.slice(from) === "\n") return null;
+  return { from, to: end, insert: "\n" };
+}
+
+/**
+ * Everything the save settings ask of a code file, as one change (one undo step): trailing
+ * whitespace off, then the final newline; null when there is nothing to do.
+ */
+export function cleanUp(state: EditorState, opts: { trim: boolean; newline: FinalNewline; keepCursorLines?: boolean }): ChangeSet | null {
+  const trimmed = state.update({ changes: opts.trim ? trimTrailing(state, opts.keepCursorLines) : [] });
+  const nl = finalNewline(trimmed.state, opts.newline, opts.keepCursorLines);
+  const changes = nl ? trimmed.changes.compose(ChangeSet.of(nl, trimmed.state.doc.length)) : trimmed.changes;
+  return changes.empty ? null : changes;
 }
 
 // ---------- Whitespace ----------

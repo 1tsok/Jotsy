@@ -30,6 +30,7 @@ import {
   chooseIndent,
   indentIn,
   refreshIndent,
+  cleanUp,
   refreshWhitespace,
   reindent,
   trimTrailing,
@@ -38,6 +39,7 @@ import {
   INDENT_SIZES,
   type Indent,
   type IndentDefaults,
+  type FinalNewline,
   type Whitespace,
 } from "./codefile";
 
@@ -85,6 +87,8 @@ const SESSION_KEY = "jotsy.session";
 const INDENT_KEY = "jotsy.indent";
 const WHITESPACE_KEY = "jotsy.whitespace";
 const TRIM_KEY = "jotsy.trimTrailing";
+const FINAL_NEWLINE_KEY = "jotsy.finalNewline";
+const FINAL_NEWLINES: FinalNewline[] = ["off", "add", "one"];
 /** The setting the hotkey goes back to after showing all whitespace. */
 const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
 
@@ -172,6 +176,10 @@ class AppStore {
   whitespace = $state(loadWhitespace());
   /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
   trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
+  /** How code files end, seen to at the same moments as trimming (Settings → Editor). */
+  finalNewline = $state<FinalNewline>(
+    FINAL_NEWLINES.find((m) => m === localStorage.getItem(FINAL_NEWLINE_KEY)) ?? "off",
+  );
   done = $state({ done: 0, total: 0 });
 
   // Overlays
@@ -1473,11 +1481,19 @@ class AppStore {
     localStorage.setItem(TRIM_KEY, String(on));
   }
 
-  /** Trims the code file in `view` if the setting is on; `keepCursorLines` while the user may go on typing. */
+  setFinalNewline(mode: FinalNewline) {
+    this.finalNewline = mode;
+    localStorage.setItem(FINAL_NEWLINE_KEY, mode);
+  }
+
+  /**
+   * Trims the code file in `view` and ends it with a line break, as the settings say;
+   * `keepCursorLines` while the user may go on typing.
+   */
   private autoTrim(view: EditorView | null, keepCursorLines = false) {
-    if (!this.trimOnSave || !view) return;
-    const changes = trimTrailing(view.state, keepCursorLines);
-    if (changes.length) view.dispatch({ changes, userEvent: "delete.trim" });
+    if (!view) return;
+    const changes = cleanUp(view.state, { trim: this.trimOnSave, newline: this.finalNewline, keepCursorLines });
+    if (changes) view.dispatch({ changes, userEvent: "delete.trim" });
   }
 
   /** The menu item and hotkey: trims every line of the code file in `view`, setting or not. */

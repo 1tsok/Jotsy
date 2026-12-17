@@ -11,7 +11,7 @@
   import { app, type Theme } from "$lib/app.svelte";
   import { api } from "$lib/api";
   import { ACCENTS } from "$lib/accents";
-  import { INDENT_SIZES, type Whitespace } from "$lib/codefile";
+  import { INDENT_SIZES, type FinalNewline, type Whitespace } from "$lib/codefile";
   import { hotkeys } from "$lib/hotkeys.svelte";
   import HotkeySettings from "./HotkeySettings.svelte";
 
@@ -31,6 +31,12 @@
     { value: "off", label: "Off" },
     { value: "trailing", label: "Trailing" },
     { value: "all", label: "All" },
+  ];
+
+  const finalNewlines: { value: FinalNewline; label: string }[] = [
+    { value: "off", label: "Off" },
+    { value: "add", label: "Add" },
+    { value: "one", label: "Exactly one" },
   ];
 
   const themes: { value: Theme; label: string }[] = [
@@ -161,6 +167,19 @@
             {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
               <button role="radio" aria-checked={app.trimOnSave === o.on} class:on={app.trimOnSave === o.on} onclick={() => app.setTrimOnSave(o.on)}>
                 {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Final newline</span>
+            <span class="hint">Ends code files with a line break, at the same moments as trimming. Exactly one also removes blank lines at the end.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Final newline">
+            {#each finalNewlines as m}
+              <button role="radio" aria-checked={app.finalNewline === m.value} class:on={app.finalNewline === m.value} onclick={() => app.setFinalNewline(m.value)}>
+                {m.label}
               </button>
             {/each}
           </div>
