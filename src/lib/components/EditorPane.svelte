@@ -6,7 +6,7 @@
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
   import { displayName, fileKind, crumbParts, isNoteFile, isExternal, clipboardContents } from "$lib/api";
-  import { editorMenu, placeCursorForMenu } from "$lib/menus";
+  import { editorMenu, indentMenu, placeCursorForMenu } from "$lib/menus";
   import OutsideNote from "./OutsideNote.svelte";
   import SplitPane from "./SplitPane.svelte";
 
@@ -26,6 +26,12 @@
     // Read before building, so Paste shows greyed out when there is nothing to paste.
     const clipboard = await clipboardContents();
     app.ctx = { x: e.clientX, y: e.clientY, items: editorMenu(view, e, clipboard) };
+  }
+
+  function onIndentClick(e: MouseEvent) {
+    if (!app.indent) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    app.ctx = { x: r.left, y: r.top - 4, items: indentMenu(app.indent), above: true };
   }
 
   let crumbs = $derived(app.active ? crumbParts(app.active) : []);
@@ -83,6 +89,11 @@
       {/if}
       <span>{fileKind(app.active)}</span>
       <span class="push">Ln {app.cursor.line}, Col {app.cursor.col}</span>
+      {#if app.indent}
+        <button class="indent" title="Change indentation" onclick={onIndentClick}>
+          {app.indent.tabs ? "Tabs" : "Spaces"}: {app.indent.size}
+        </button>
+      {/if}
       <span class:err={app.saveStatus === "error"}>{saveLabel}</span>
     {/if}
   </footer>
@@ -211,6 +222,18 @@
   }
   .push {
     margin-left: auto;
+  }
+  .indent {
+    height: 20px;
+    margin: 0 calc(-1 * var(--gap-2));
+    padding: 0 var(--gap-2);
+    border-radius: var(--radius-sm);
+    font: inherit;
+    color: inherit;
+  }
+  .indent:hover {
+    background: var(--hover);
+    color: var(--text-2);
   }
   .err {
     color: var(--danger);

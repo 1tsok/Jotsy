@@ -2,9 +2,10 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
-import { getIndentUnit, language } from "@codemirror/language";
+import { redo, undo } from "@codemirror/commands";
+import { getIndentUnit, indentUnit, language } from "@codemirror/language";
 import { createState } from "./editor";
-import { indentOf, isCode } from "./codefile";
+import { chooseIndent, detectIndent, indentIn, isCode, refreshIndent, reindent } from "./codefile";
 import { api, fileKind } from "./api";
 import { app } from "./app.svelte";
 import { editorMenu } from "./menus";
@@ -41,11 +42,76 @@ describe("a code file", () => {
   });
 
   it("indents the way the file does", () => {
-    expect(indentOf(JSON_TEXT)).toBe("  ");
-    expect(indentOf("a:\n\tb\n")).toBe("\t");
-    expect(indentOf("/**\n * doc\n */\nf() {\n    x\n}")).toBe("    ");
+    expect(detectIndent(JSON_TEXT)).toEqual({ tabs: false, size: 2 });
+    expect(detectIndent("a:\n\tb\n", 4)).toEqual({ tabs: true, size: 4 });
+    expect(detectIndent("/**\n * doc\n */\nf() {\n    x\n}")).toEqual({ tabs: false, size: 4 });
+    expect(detectIndent("a\nb\n")).toBeNull();
     open("a.json");
     expect(getIndentUnit(view.state)).toBe(2);
+    expect(indentIn(view.state)).toEqual({ tabs: false, size: 2 });
+  });
+
+  describe("indent settings", () => {
+    afterEach(() => app.setIndentDefaults({ tabs: false, size: 4, detect: true }));
+
+    it("uses the defaults for a file without indentation, or with detection off", () => {
+      app.setIndentDefaults({ tabs: true, size: 8, detect: true });
+      open("a.py", "x = 1\n");
+      expect(indentIn(view.state)).toEqual({ tabs: true, size: 8 });
+      expect(view.state.facet(indentUnit)).toBe("\t");
+      app.setIndentDefaults({ tabs: false, size: 2, detect: false });
+      open("a.json");
+      expect(indentIn(view.state)).toEqual({ tabs: false, size: 2 });
+    });
+
+    it("leaves notes on tabs", () => {
+      app.setIndentDefaults({ tabs: false, size: 2, detect: false });
+      open("a.md", "- a\n");
+      expect(indentIn(view.state)).toBeNull();
+      expect(view.state.facet(indentUnit)).toBe("\t");
+    });
+
+    it("follows changed defaults unless the file's indent was picked", () => {
+      app.setIndentDefaults({ detect: false });
+      open("a.py", "x = 1\n");
+      const refresh = () => {
+        const e = refreshIndent(view.state);
+        if (e) view.dispatch({ effects: e });
+      };
+      app.setIndentDefaults({ size: 2 });
+      refresh();
+      expect(indentIn(view.state)).toEqual({ tabs: false, size: 2 });
+      view.dispatch({ effects: chooseIndent({ tabs: true, size: 4 }) });
+      app.setIndentDefaults({ size: 8 });
+      refresh();
+      expect(indentIn(view.state)).toEqual({ tabs: true, size: 4 });
+    });
+
+    it("converts indentation level by level, keeping alignment spaces", () => {
+      const text = "a {\n  b {\n    c\n  }\n  /**\n   * d\n   */\n}\n";
+      open("a.js", text);
+      const to = (i: { tabs: boolean; size: number }) => {
+        view.dispatch({ changes: reindent(view.state, i), effects: chooseIndent(i) });
+        return view.state.doc.toString();
+      };
+      expect(to({ tabs: true, size: 4 })).toBe("a {\n\tb {\n\t\tc\n\t}\n\t/**\n\t * d\n\t */\n}\n");
+      expect(to({ tabs: false, size: 4 })).toBe("a {\n    b {\n        c\n    }\n    /**\n     * d\n     */\n}\n");
+      expect(to({ tabs: false, size: 2 })).toBe(text);
+    });
+
+    it("undoes a conversion together with its indent, and redoes both", () => {
+      const text = "a {\n  b\n}\n";
+      open("a.js", text);
+      const tabs = { tabs: true, size: 2 };
+      view.dispatch({ changes: reindent(view.state, tabs), effects: chooseIndent(tabs) });
+      expect(indentIn(view.state)).toEqual(tabs);
+      undo(view);
+      expect(view.state.doc.toString()).toBe(text);
+      expect(indentIn(view.state)).toEqual({ tabs: false, size: 2 });
+      redo(view);
+      expect(view.state.doc.toString()).toBe("a {\n\tb\n}\n");
+      expect(indentIn(view.state)).toEqual(tabs);
+    });
   });
 
   it("names its kind", () => {

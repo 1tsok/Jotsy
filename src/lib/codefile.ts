@@ -1,9 +1,10 @@
 // Files that aren't notes (.json, .py, .log…) open as code: monospace, highlighted by file
 // type, with none of the Markdown preview, keys or menus, which would garble them.
 
-import { Compartment, EditorState, Facet, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, Facet, StateEffect, type ChangeSpec, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import { indentUnit } from "@codemirror/language";
+import { invertedEffects } from "@codemirror/commands";
 import { fileLanguage } from "./codelang";
 
 const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
@@ -11,14 +12,121 @@ const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(tr
 /** Whether the editor shows a code file rather than a note. */
 export const isCode = (state: EditorState) => state.facet(codeFacet);
 
-/** What the file indents with, going by its first indented line. */
-export function indentOf(text: string): string {
-  return text.match(/^(\t| {2,8})(?=[^\s*])/m)?.[1] ?? "    ";
+// ---------- Indentation ----------
+
+/** How a code file indents: with tab characters or with spaces, and how wide one level is. */
+export interface Indent {
+  tabs: boolean;
+  size: number;
 }
+
+/** What code files indent with when they don't say themselves. */
+export interface IndentDefaults extends Indent {
+  /** Follow the file's own indentation when it has any. */
+  detect: boolean;
+}
+
+export const INDENT_SIZES = [2, 4, 8];
+
+let defaults: IndentDefaults = { tabs: false, size: 4, detect: true };
+
+/** Sets the indent code files open with; see `refreshIndent` for files already open. */
+export function setIndentDefaults(d: IndentDefaults) {
+  defaults = { ...d };
+}
+
+/** Where a file's indent came from: the file itself, the defaults, or the user's pick for it. */
+type IndentSource = "file" | "default" | "chosen";
+const sourceFacet = Facet.define<IndentSource, IndentSource>({ combine: (v) => v[0] ?? "default" });
+const indentConf = new Compartment();
+
+const sizeThemes = new Map<number, Extension>();
+// The doubled class outranks the note look's tab size, which is !important too.
+function sizeTheme(n: number): Extension {
+  let t = sizeThemes.get(n);
+  if (!t) sizeThemes.set(n, (t = EditorView.theme({ ".cm-content.cm-content": { tabSize: `${n} !important` } })));
+  return t;
+}
+
+const indentExt = (i: Indent, source: IndentSource): Extension => [
+  indentUnit.of(i.tabs ? "\t" : " ".repeat(i.size)),
+  EditorState.tabSize.of(i.size),
+  sizeTheme(i.size),
+  sourceFacet.of(source),
+];
+
+/**
+ * What the file indents with, going by its first indented line; null when nothing is.
+ * A tab's width isn't in the file, so tabs get `tabSize`.
+ */
+export function detectIndent(text: string, tabSize = defaults.size): Indent | null {
+  const lead = text.match(/^(\t| {2,8})(?=[^\s*])/m)?.[1];
+  if (!lead) return null;
+  return lead === "\t" ? { tabs: true, size: tabSize } : { tabs: false, size: lead.length };
+}
+
+function startIndent(text: string): Extension {
+  const found = defaults.detect ? detectIndent(text) : null;
+  return found ? indentExt(found, "file") : indentExt({ tabs: defaults.tabs, size: defaults.size }, "default");
+}
+
+/** The indent a code file uses now; null for a note. */
+export function indentIn(state: EditorState): Indent | null {
+  if (!isCode(state)) return null;
+  return { tabs: state.facet(indentUnit) === "\t", size: state.tabSize };
+}
+
+const pickIndent = StateEffect.define<{ indent: Indent; source: IndentSource }>();
+
+/** Switches a code file to `i`; it keeps it when the defaults change. */
+export const chooseIndent = (i: Indent) => pickIndent.of({ indent: i, source: "chosen" });
+
+const indentPicking: Extension = [
+  EditorState.transactionExtender.of((tr) => {
+    const pick = tr.effects.find((e) => e.is(pickIndent));
+    return pick ? { effects: indentConf.reconfigure(indentExt(pick.value.indent, pick.value.source)) } : null;
+  }),
+  // Undoing a conversion brings the old indent back along with the old text.
+  invertedEffects.of((tr) => {
+    const before = indentIn(tr.startState);
+    if (!tr.docChanged || !before || !tr.effects.some((e) => e.is(pickIndent))) return [];
+    return [pickIndent.of({ indent: before, source: tr.startState.facet(sourceFacet) })];
+  }),
+];
+
+/** Applies the current defaults to a code file whose indent wasn't picked by hand; null for any other. */
+export function refreshIndent(state: EditorState): StateEffect<unknown> | null {
+  if (!isCode(state) || state.facet(sourceFacet) === "chosen") return null;
+  return indentConf.reconfigure(startIndent(state.doc.toString()));
+}
+
+/**
+ * Rewrites each line's leading whitespace from the file's current indent to `to`, level by
+ * level. Spaces short of a full level (alignment, the ` * ` of doc comments) are kept.
+ */
+export function reindent(state: EditorState, to: Indent): ChangeSpec[] {
+  const tab = state.tabSize;
+  const unit = state.facet(indentUnit);
+  const level = unit === "\t" ? tab : unit.length;
+  const changes: ChangeSpec[] = [];
+  for (let n = 1; n <= state.doc.lines; n++) {
+    const line = state.doc.line(n);
+    const lead = /^[ \t]*/.exec(line.text)![0];
+    if (!lead) continue;
+    let col = 0;
+    for (const ch of lead) col = ch === "\t" ? col + tab - (col % tab) : col + 1;
+    const levels = Math.floor(col / level);
+    const next = (to.tabs ? "\t".repeat(levels) : " ".repeat(levels * to.size)) + " ".repeat(col % level);
+    if (next !== lead) changes.push({ from: line.from, to: line.from + lead.length, insert: next });
+  }
+  return changes;
+}
+
+// ---------- Setup ----------
 
 const codeLook = EditorView.theme({
   ".cm-scroller": { fontFamily: "var(--font-mono)" },
-  ".cm-content": { fontSize: "0.9em", tabSize: "4 !important" },
+  ".cm-content": { fontSize: "0.9em" },
 });
 
 /** The editor setup for the code file `name` holding `text`. */
@@ -41,8 +149,8 @@ export function codeFile(name: string, text: string): Extension {
   });
   return [
     codeFacet.of(true),
-    indentUnit.of(indentOf(text)),
-    EditorState.tabSize.of(4),
+    indentConf.of(startIndent(text)),
+    indentPicking,
     language.of(ready ?? []),
     loader,
     codeLook,

@@ -25,6 +25,7 @@ import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
 import { isNewer, type Release } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
+import { chooseIndent, indentIn, refreshIndent, reindent, setIndentDefaults, INDENT_SIZES, type Indent, type IndentDefaults } from "./codefile";
 
 export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
@@ -67,6 +68,22 @@ interface Session {
 }
 
 const SESSION_KEY = "jotsy.session";
+const INDENT_KEY = "jotsy.indent";
+
+/** The saved indent defaults for code files, handed to the editor before any file opens. */
+function loadIndentDefaults(): IndentDefaults {
+  let d: IndentDefaults = { tabs: false, size: 4, detect: true };
+  try {
+    const saved = JSON.parse(localStorage.getItem(INDENT_KEY) ?? "{}");
+    d = {
+      tabs: saved.tabs === true,
+      size: INDENT_SIZES.includes(saved.size) ? saved.size : 4,
+      detect: saved.detect !== false,
+    };
+  } catch {}
+  setIndentDefaults(d);
+  return d;
+}
 /** Also read in app.html, before the first paint. */
 const ACCENT_KEY = "jotsy.accent";
 
@@ -117,6 +134,10 @@ class AppStore {
   // Editor status
   saveStatus = $state<SaveStatus>("saved");
   cursor = $state({ line: 1, col: 1 });
+  /** The active code file's indent, for the status bar; null for a note. */
+  indent = $state<Indent | null>(null);
+  /** What code files indent with unless they say otherwise (Settings → Editor). */
+  indentDefaults = $state(loadIndentDefaults());
   done = $state({ done: 0, total: 0 });
 
   // Overlays
@@ -844,6 +865,9 @@ class AppStore {
           if (this.active === ref.path) this.cursor = { line, col };
           this.saveSessionSoon();
         },
+        onIndent: () => {
+          if (this.active === ref.path && this.view) this.indent = indentIn(this.view.state);
+        },
         onTransactions: (trs) => this.mirror(ref.path, trs, "main"),
         onError: (e) => this.fail(e),
         beforeImages: () => this.readyForImages(ref.path),
@@ -922,6 +946,7 @@ class AppStore {
     const head = st.selection.main.head;
     const line = st.doc.lineAt(head);
     this.cursor = { line: line.number, col: head - line.from + 1 };
+    this.indent = indentIn(st);
     if (this.view) {
       this.view.setState(st);
       this.view.dispatch({ effects: EditorView.scrollIntoView(st.selection.main.head, { y: "nearest" }) });
@@ -956,6 +981,7 @@ class AppStore {
       else {
         this.active = null;
         this.done = { done: 0, total: 0 };
+        this.indent = null;
       }
     }
   }
@@ -1329,6 +1355,40 @@ class AppStore {
     else if (m.kind === "shots") m.resolve(result && typeof result === "object" && "step" in result ? result : null);
     else if (m.kind === "link") m.resolve(result && typeof result === "object" && "url" in result ? result : null);
     else m.resolve(typeof result === "string" ? result : null);
+  }
+
+  // ---------- Indentation ----------
+
+  /** Changes the indent defaults; open code files follow unless their indent was picked by hand. */
+  setIndentDefaults(patch: Partial<IndentDefaults>) {
+    this.indentDefaults = { ...this.indentDefaults, ...patch };
+    localStorage.setItem(INDENT_KEY, JSON.stringify(this.indentDefaults));
+    setIndentDefaults(this.indentDefaults);
+    const refresh = (st: EditorState) => {
+      const effect = refreshIndent(st);
+      return effect ? st.update({ effects: effect }).state : st;
+    };
+    for (const v of [this.view, this.splitView]) {
+      const effect = v && refreshIndent(v.state);
+      if (effect) v.dispatch({ effects: effect });
+    }
+    for (const [path, doc] of this.docs) if (path !== this.active) doc.state = refresh(doc.state);
+    for (const [path, st] of this.splitStates) this.splitStates.set(path, refresh(st));
+  }
+
+  /**
+   * Sets the active code file's indent. With `convert`, its existing indentation is rewritten
+   * to match too, as one undo step.
+   */
+  setFileIndent(indent: Indent, convert = false) {
+    const view = this.view;
+    if (!view || !indentIn(view.state)) return;
+    view.dispatch({ changes: convert ? reindent(view.state, indent) : [], effects: chooseIndent(indent) });
+    // The text change reaches the split pane by itself; the indent doesn't.
+    if (this.splitView && this.splitPath === this.active && indentIn(this.splitView.state)) {
+      this.splitView.dispatch({ effects: chooseIndent(indent) });
+    }
+    view.focus();
   }
 
   // ---------- Theme ----------

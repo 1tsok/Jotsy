@@ -150,7 +150,7 @@
   {/if}
   {#if app.ctx}
     {#key app.ctx}
-      <ContextMenu x={app.ctx.x} y={app.ctx.y} items={app.ctx.items} />
+      <ContextMenu x={app.ctx.x} y={app.ctx.y} items={app.ctx.items} above={app.ctx.above} />
     {/key}
   {/if}
   <Modal />

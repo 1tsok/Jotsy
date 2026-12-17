@@ -27,7 +27,7 @@ import { NEW_TABLE } from "./tablemodel";
 import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
-import { codeFile } from "./codefile";
+import { codeFile, isCode } from "./codefile";
 import { api, baseName, isNoteFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
@@ -1270,6 +1270,8 @@ export interface EditorHooks {
   /** `local` is false for text copied in from elsewhere (the other split pane, the file on disk). */
   onChange: (doc: string, local: boolean) => void;
   onCursor: (line: number, col: number) => void;
+  /** The indent (or the note/code mode) changed, e.g. picked in the status bar or after a rename. */
+  onIndent?: () => void;
   /** Local (non-synced) document transactions, for mirroring into a split pane. */
   onTransactions?: (trs: readonly Transaction[]) => void;
   /** Failures in async editor work, such as saving a pasted image. */
@@ -1328,6 +1330,10 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
         const local = u.transactions.filter((tr) => tr.docChanged && !tr.annotation(syncAnnotation));
         hooks.onChange(u.state.doc.toString(), local.length > 0);
         if (local.length) hooks.onTransactions?.(local);
+      }
+      const was = u.startState, now = u.state;
+      if (was.facet(indentUnit) !== now.facet(indentUnit) || was.tabSize !== now.tabSize || isCode(was) !== isCode(now)) {
+        hooks.onIndent?.();
       }
       if (u.docChanged || u.selectionSet) {
         const head = u.state.selection.main.head;

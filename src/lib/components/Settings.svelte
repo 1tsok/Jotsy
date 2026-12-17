@@ -1,20 +1,22 @@
 <script lang="ts" module>
-  type Section = "general" | "appearance" | "hotkeys";
+  type Section = "general" | "editor" | "appearance" | "hotkeys";
   /** The section shown last, so reopening Settings returns to it. */
   let lastSection: Section = "general";
 </script>
 
 <script lang="ts">
   // Contents of the Settings dialog: sections on the left, their options on the right.
-  import { Settings2, Palette, Keyboard, Check } from "@lucide/svelte";
+  import { Settings2, TextCursorInput, Palette, Keyboard, Check } from "@lucide/svelte";
   import type { Component } from "svelte";
   import { app, type Theme } from "$lib/app.svelte";
   import { api } from "$lib/api";
   import { ACCENTS } from "$lib/accents";
+  import { INDENT_SIZES } from "$lib/codefile";
   import HotkeySettings from "./HotkeySettings.svelte";
 
   const sections: { id: Section; label: string; icon: Component<{ size?: number; strokeWidth?: number }> }[] = [
     { id: "general", label: "General", icon: Settings2 },
+    { id: "editor", label: "Editor", icon: TextCursorInput },
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "hotkeys", label: "Hotkeys", icon: Keyboard },
   ];
@@ -86,6 +88,46 @@
             <span class="hint">Put this folder in OneDrive, Dropbox or Google Drive to sync it.</span>
           </div>
           <button class="btn" onclick={() => app.reveal("")}>Open</button>
+        </div>
+      {:else if section === "editor"}
+        <div class="field">
+          <div class="text">
+            <span>Indent with</span>
+            <span class="hint">What Tab inserts in code files. Notes always use tabs.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Indent with">
+            {#each [{ tabs: false, label: "Spaces" }, { tabs: true, label: "Tabs" }] as o}
+              <button role="radio" aria-checked={app.indentDefaults.tabs === o.tabs} class:on={app.indentDefaults.tabs === o.tabs} onclick={() => app.setIndentDefaults({ tabs: o.tabs })}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Indent size</span>
+            <span class="hint">Spaces per level, or how wide a tab shows.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Indent size">
+            {#each INDENT_SIZES as size}
+              <button role="radio" aria-checked={app.indentDefaults.size === size} class:on={app.indentDefaults.size === size} onclick={() => app.setIndentDefaults({ size })}>
+                {size}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Detect from file</span>
+            <span class="hint">Keep a file's own indentation when it already has some.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Detect from file">
+            {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
+              <button role="radio" aria-checked={app.indentDefaults.detect === o.on} class:on={app.indentDefaults.detect === o.on} onclick={() => app.setIndentDefaults({ detect: o.on })}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
         </div>
       {:else if section === "appearance"}
         <div class="field">

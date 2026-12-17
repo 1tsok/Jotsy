@@ -74,9 +74,13 @@ import {
   ArrowDownAZ,
   ArrowUpZA,
   X,
+  Space,
+  ArrowRightToLine,
+  Ruler,
+  Replace,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
-import { isCode } from "./codefile";
+import { isCode, INDENT_SIZES, type Indent } from "./codefile";
 import { hotkeys } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
 import { newImageStem } from "./attachments";
@@ -312,6 +316,23 @@ export function calloutTypeMenu(current: string, pick: (type: string) => void): 
     checked: k.type === now,
     action: () => pick(k.type),
   }));
+}
+
+/** The status bar's indent menu for the active code file. */
+export function indentMenu(now: Indent): MenuEntry[] {
+  const set = (i: Indent, convert = false) => () => app.setFileIndent(i, convert);
+  return [
+    { label: "Indent with spaces", icon: Space, checked: !now.tabs, action: set({ ...now, tabs: false }) },
+    { label: "Indent with tabs", icon: ArrowRightToLine, checked: now.tabs, action: set({ ...now, tabs: true }) },
+    {
+      label: now.tabs ? "Tab width" : "Indent size",
+      icon: Ruler,
+      submenu: INDENT_SIZES.map((size) => ({ label: String(size), checked: now.size === size, action: set({ ...now, size }) })),
+    },
+    "sep",
+    { label: "Convert indentation to spaces", icon: Replace, action: set({ ...now, tabs: false }, true) },
+    { label: "Convert indentation to tabs", icon: Replace, action: set({ ...now, tabs: true }, true) },
+  ];
 }
 
 export function emptyAreaMenu(): MenuEntry[] {
