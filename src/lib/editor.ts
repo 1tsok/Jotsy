@@ -27,7 +27,7 @@ import { NEW_TABLE } from "./tablemodel";
 import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
-import { codeFile, isCode } from "./codefile";
+import { codeFile, indentSource, isCode } from "./codefile";
 import { api, baseName, isNoteFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
@@ -1332,7 +1332,12 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
         if (local.length) hooks.onTransactions?.(local);
       }
       const was = u.startState, now = u.state;
-      if (was.facet(indentUnit) !== now.facet(indentUnit) || was.tabSize !== now.tabSize || isCode(was) !== isCode(now)) {
+      if (
+        was.facet(indentUnit) !== now.facet(indentUnit) ||
+        was.tabSize !== now.tabSize ||
+        isCode(was) !== isCode(now) ||
+        indentSource(was) !== indentSource(now)
+      ) {
         hooks.onIndent?.();
       }
       if (u.docChanged || u.selectionSet) {

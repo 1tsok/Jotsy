@@ -570,6 +570,43 @@ fn write_whole(target: &Path, bytes: Vec<u8>) -> CmdResult<()> {
     fs::rename(&tmp, target).map_err(err)
 }
 
+/// An .editorconfig file that may apply to a file, as the frontend matches its sections.
+#[derive(Serialize)]
+pub struct EditorConfigFile {
+    /// Its id, to open it in Jotsy.
+    id: String,
+    /// The file's path from this config's folder, with forward slashes.
+    rel: String,
+    text: String,
+}
+
+/// The .editorconfig files above `path`, nearest first, up to the one that says root = true.
+#[tauri::command]
+pub fn editorconfig_files(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<Vec<EditorConfigFile>> {
+    let r = root(&app, &state)?;
+    let file = resolve(&r, &state, &path)?;
+    let mut found = Vec::new();
+    for dir in file.ancestors().skip(1) {
+        let config = dir.join(".editorconfig");
+        let Ok(bytes) = fs::read(&config) else { continue };
+        let text = textfile::decode(&bytes, None).map(|(text, _)| text).unwrap_or_default();
+        let rel = file.strip_prefix(dir).map_err(err)?.to_string_lossy().replace('\\', "/");
+        let last = declares_root(&text);
+        found.push(EditorConfigFile { id: to_id(&app, &r, &state, &config)?, rel, text });
+        if last {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Whether an .editorconfig says root = true before its first section: no files above count then.
+fn declares_root(text: &str) -> bool {
+    text.lines().map(str::trim).take_while(|l| !l.starts_with('[')).any(|l| {
+        l.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("root") && v.trim().eq_ignore_ascii_case("true"))
+    })
+}
+
 /// A code file's edits that weren't saved when Jotsy closed.
 #[derive(Serialize, Deserialize)]
 pub struct Unsaved {
@@ -995,6 +1032,14 @@ pub fn open_url(url: String) -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_root_editorconfig() {
+        assert!(declares_root("# top\nroot = true\n[*]\nindent_size = 2\n"));
+        assert!(declares_root("Root=TRUE"));
+        assert!(!declares_root("[*]\nroot = true\n"));
+        assert!(!declares_root("root = false\n"));
+    }
 
     #[test]
     fn names_backups_the_same_every_run() {

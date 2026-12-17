@@ -16,6 +16,7 @@ import {
   GitMerge,
   Clipboard,
   FolderOpen,
+  FileCog,
   Save,
   Undo2,
   Pencil,
@@ -338,6 +339,7 @@ export function indentMenu(now: Indent): MenuEntry[] {
     "sep",
     { label: "Convert indentation to spaces", icon: Replace, action: set({ ...now, tabs: false }, true) },
     { label: "Convert indentation to tabs", icon: Replace, action: set({ ...now, tabs: true }, true) },
+    ...(app.rulesNow ? ["sep" as const, { label: "Open .editorconfig", icon: FileCog, action: () => app.openEditorConfig() }] : []),
   ];
 }
 

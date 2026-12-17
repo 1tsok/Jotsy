@@ -7,7 +7,7 @@
   import { hotkeys } from "$lib/hotkeys.svelte";
   import { displayName, fileKind, crumbParts, isNoteFile, isExternal, clipboardContents } from "$lib/api";
   import { editorMenu, formatMenu, indentMenu, placeCursorForMenu } from "$lib/menus";
-  import { formatLabel } from "$lib/fileformat";
+  import { encodingLabel, formatLabel, EOL_LABELS } from "$lib/fileformat";
   import OutsideNote from "./OutsideNote.svelte";
   import SplitPane from "./SplitPane.svelte";
 
@@ -40,6 +40,15 @@
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     app.ctx = { x: r.left, y: r.top - 4, items: formatMenu(app.format), above: true };
   }
+
+  // Status bar hints: what .editorconfig sets for this file.
+  let indentTitle = $derived(app.indentRuled ? "Set by .editorconfig. Change indentation" : "Change indentation");
+  let formatTitle = $derived.by(() => {
+    const r = app.rulesNow;
+    const wants = [r?.eol && EOL_LABELS[r.eol], r?.charset && encodingLabel(r.charset.encoding, r.charset.bom)].filter(Boolean);
+    const base = "Change encoding and line endings";
+    return wants.length ? `${base}. .editorconfig asks for ${wants.join(", ")}, applied on save` : base;
+  });
 
   let crumbs = $derived(app.active ? crumbParts(app.active) : []);
   let saveLabel = $derived(
@@ -97,12 +106,12 @@
       <span>{fileKind(app.active)}</span>
       <span class="push">Ln {app.cursor.line}, Col {app.cursor.col}</span>
       {#if app.indent}
-        <button class="stat" title="Change indentation" onclick={onIndentClick}>
+        <button class="stat" title={indentTitle} onclick={onIndentClick}>
           {app.indent.tabs ? "Tabs" : "Spaces"}: {app.indent.size}
         </button>
       {/if}
       {#if app.indent && app.format}
-        <button class="stat" title="Change encoding and line endings" onclick={onFormatClick}>
+        <button class="stat" title={formatTitle} onclick={onFormatClick}>
           {formatLabel(app.format)}
         </button>
       {/if}

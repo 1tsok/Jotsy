@@ -28,10 +28,13 @@ import { calloutTypeMenu } from "./menus";
 import { isNewer, type Release } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
 import { encodingLabel, REOPEN_CHOICES, sameEncoding, type FileFormat } from "./fileformat";
+import { rulesFor, type EditorRules } from "./editorconfig";
 import {
   chooseIndent,
   indentIn,
   refreshIndent,
+  ruleIndent,
+  indentSource,
   cleanUp,
   refreshWhitespace,
   reindent,
@@ -42,6 +45,7 @@ import {
   type Indent,
   type IndentDefaults,
   type FinalNewline,
+  type NewlineMode,
   type Whitespace,
 } from "./codefile";
 
@@ -99,6 +103,7 @@ const INDENT_KEY = "jotsy.indent";
 const WHITESPACE_KEY = "jotsy.whitespace";
 const TRIM_KEY = "jotsy.trimTrailing";
 const FINAL_NEWLINE_KEY = "jotsy.finalNewline";
+const EDITORCONFIG_KEY = "jotsy.editorconfig";
 const FINAL_NEWLINES: FinalNewline[] = ["off", "add", "one"];
 /** The setting the hotkey goes back to after showing all whitespace. */
 const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
@@ -191,6 +196,12 @@ class AppStore {
   finalNewline = $state<FinalNewline>(
     FINAL_NEWLINES.find((m) => m === localStorage.getItem(FINAL_NEWLINE_KEY)) ?? "off",
   );
+  /** Follow .editorconfig files in code files' folders (Settings → Editor). */
+  useEditorConfig = $state(localStorage.getItem(EDITORCONFIG_KEY) !== "false");
+  /** What .editorconfig says about the active code file; null when nothing. */
+  rulesNow = $state<EditorRules | null>(null);
+  /** The active code file's indent comes from .editorconfig. */
+  indentRuled = $state(false);
   done = $state({ done: 0, total: 0 });
 
   // Overlays
@@ -222,6 +233,8 @@ class AppStore {
   private backupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Code files whose unsaved edits have a backup on disk. */
   private backedUp = new Set<string>();
+  /** .editorconfig rules of open code files that have any. */
+  private rules = new Map<string, EditorRules>();
   view: EditorView | null = null;
   /** False in a note window ("Open in new window"): only the main window keeps the session. */
   private keepsSession = false;
@@ -501,6 +514,7 @@ class AppStore {
       const next = await api.renameEntry(path, name);
       this.remapPaths(path, next);
       this.applyMode(path, next);
+      this.reloadRules();
       await this.refreshTree();
       this.selectedPath = next;
     } catch (e) {
@@ -531,6 +545,13 @@ class AppStore {
       if (nk !== k) {
         this.failed.delete(k);
         this.failed.add(nk);
+      }
+    }
+    for (const [k, r] of [...this.rules]) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.rules.delete(k);
+        this.rules.set(nk, r);
       }
     }
     for (const [k, text] of [...this.savedText]) {
@@ -602,6 +623,7 @@ class AppStore {
       await this.flush();
       const next = await api.moveEntry(path, dest);
       this.remapPaths(path, next);
+      this.reloadRules();
       await this.refreshTree();
       this.revealParents(next);
       this.selectedPath = next;
@@ -800,6 +822,7 @@ class AppStore {
     }
     for (const p of [...this.failed]) if (hit(p)) this.failed.delete(p);
     for (const p of [...this.savedText.keys()]) if (hit(p)) this.forgetUnsaved(p);
+    for (const p of [...this.rules.keys()]) if (hit(p)) this.rules.delete(p);
     for (const p of [...this.docs.keys()]) if (hit(p)) this.docs.delete(p);
     this.back = this.back.filter((p) => !hit(p));
     this.fwd = this.fwd.filter((p) => !hit(p));
@@ -833,6 +856,7 @@ class AppStore {
       this.remapPaths(path, to);
       // A file type the vault doesn't list becomes a .txt note.
       this.applyMode(path, to);
+      void this.loadRules(to);
       this.failed.delete(to);
       clearTimeout(this.timers.get(to));
       this.timers.delete(to);
@@ -983,7 +1007,7 @@ class AppStore {
     if (!this.savedText.has(path)) return true;
     // The line being typed on keeps its spaces: Ctrl+S may come mid-line.
     for (const [view, shown] of [[this.view, this.active], [this.splitView, this.splitPath]] as const)
-      if (view && shown === path) this.autoTrim(view, true);
+      if (view && shown === path) this.autoTrim(view, path, true);
     if (!this.unsaved.has(path)) return true;
     return this.saveCode(path);
   }
@@ -1008,9 +1032,11 @@ class AppStore {
     this.writing.set(path, (this.writing.get(path) ?? 0) + 1);
     this.updateSaveStatus();
     try {
-      await api.writeNote(path, text);
+      if (!(await this.writeRuled(path, text))) await api.writeNote(path, text);
       this.savedText.set(path, text);
       this.markUnsaved(path);
+      // Rules changed: open code files follow them now.
+      if (baseName(path) === ".editorconfig") this.reloadRules();
       return true;
     } catch (e) {
       this.fail(e);
@@ -1021,6 +1047,80 @@ class AppStore {
       else this.writing.delete(path);
       this.updateSaveStatus();
     }
+  }
+
+  /**
+   * Saves a code file with the line endings and encoding its .editorconfig asks for, when they
+   * differ from the file's. False if they don't, or the text can't be stored that way.
+   */
+  private async writeRuled(path: string, text: string): Promise<boolean> {
+    const r = this.rules.get(path);
+    if (!r?.eol && !r?.charset) return false;
+    const now = await api.fileFormat(path);
+    const want: FileFormat = { encoding: r.charset?.encoding ?? now.encoding, bom: r.charset?.bom ?? now.bom, eol: r.eol ?? now.eol };
+    if (sameEncoding(want, now) && want.eol === now.eol) return false;
+    try {
+      await api.setFileFormat(path, text, want);
+    } catch (e) {
+      this.fail(`Saved as it was, not as .editorconfig asks: ${e}`);
+      return false;
+    }
+    if (this.active === path) this.format = want;
+    return true;
+  }
+
+  /** Reads what .editorconfig says about a code file, and applies its indentation. */
+  private async loadRules(path: string) {
+    if (!isCodePath(path)) return;
+    let rules: EditorRules | null = null;
+    if (this.useEditorConfig) {
+      rules = await api.editorConfigFiles(path).then(rulesFor, () => null);
+      if (!rules?.sources.length) rules = null;
+    }
+    // Closed meanwhile.
+    if (!this.docs.has(path)) return;
+    if (rules) this.rules.set(path, rules);
+    else this.rules.delete(path);
+    this.updatePath(path, (st) => ruleIndent(st, rules?.indent ?? null));
+    if (this.active === path) {
+      this.rulesNow = rules;
+      if (this.view) this.indentRuled = indentSource(this.view.state) === "editorconfig";
+    }
+  }
+
+  private reloadRules() {
+    for (const p of this.docs.keys()) void this.loadRules(p);
+  }
+
+  /** Applies an effect to every editor state of `path`: its panes, its stored document, a kept split state. */
+  private updatePath(path: string, effectFor: (st: EditorState) => StateEffect<unknown> | null) {
+    const update = (st: EditorState) => {
+      const effect = effectFor(st);
+      return effect ? st.update({ effects: effect }).state : st;
+    };
+    const doc = this.docs.get(path);
+    if (this.view && this.active === path) {
+      const effect = effectFor(this.view.state);
+      if (effect) this.view.dispatch({ effects: effect });
+    } else if (doc) doc.state = update(doc.state);
+    if (this.splitView && this.splitPath === path) {
+      const effect = effectFor(this.splitView.state);
+      if (effect) this.splitView.dispatch({ effects: effect });
+    }
+    const kept = this.splitStates.get(path);
+    if (kept) this.splitStates.set(path, update(kept));
+  }
+
+  setUseEditorConfig(on: boolean) {
+    this.useEditorConfig = on;
+    localStorage.setItem(EDITORCONFIG_KEY, String(on));
+    this.reloadRules();
+  }
+
+  /** Opens the nearest .editorconfig that sets something for the active code file. */
+  async openEditorConfig() {
+    const id = this.rulesNow?.sources[0];
+    if (id) await this.open(id, { newTab: true });
   }
 
   /** Revert file: a code file's text goes back to what's on disk. Undo brings the edits back. */
@@ -1119,7 +1219,9 @@ class AppStore {
           this.saveSessionSoon();
         },
         onIndent: () => {
-          if (this.active === ref.path && this.view) this.indent = indentIn(this.view.state);
+          if (this.active !== ref.path || !this.view) return;
+          this.indent = indentIn(this.view.state);
+          this.indentRuled = indentSource(this.view.state) === "editorconfig";
         },
         onTransactions: (trs) => this.mirror(ref.path, trs, "main"),
         onError: (e) => this.fail(e),
@@ -1128,6 +1230,7 @@ class AppStore {
       }, path),
     };
     this.docs.set(path, doc);
+    void this.loadRules(path);
     return doc;
   }
 
@@ -1177,6 +1280,7 @@ class AppStore {
     if (this.failed.has(path)) return;
     this.docs.delete(path);
     this.forgetUnsaved(path);
+    this.rules.delete(path);
   }
 
   private storeActive() {
@@ -1203,6 +1307,8 @@ class AppStore {
     const line = st.doc.lineAt(head);
     this.cursor = { line: line.number, col: head - line.from + 1 };
     this.indent = indentIn(st);
+    this.indentRuled = indentSource(st) === "editorconfig";
+    this.rulesNow = this.rules.get(path) ?? null;
     this.loadFormat(path);
     if (this.view) {
       this.view.setState(st);
@@ -1242,6 +1348,7 @@ class AppStore {
         this.done = { done: 0, total: 0 };
         this.indent = null;
         this.format = null;
+        this.rulesNow = null;
       }
     }
     return true;
@@ -1353,7 +1460,7 @@ class AppStore {
     const text = this.docText(path) ?? "";
     // The document's own ref, so this state follows its note to a new path too.
     const ref = this.docs.get(path)?.ref ?? { path };
-    return createState(text, {
+    const st = createState(text, {
       onChange: (t, local) => this.changed(ref.path, t, local),
       onCursor: () => {},
       onTransactions: (trs) => this.mirror(ref.path, trs, "split"),
@@ -1361,6 +1468,8 @@ class AppStore {
       beforeImages: () => this.readyForImages(ref.path),
       onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
     }, path);
+    const effect = ruleIndent(st, this.rules.get(path)?.indent ?? null);
+    return effect ? st.update({ effects: effect }).state : st;
   }
 
   /** Closes the split pane; one at a time, as each may ask about unsaved edits. */
@@ -1430,6 +1539,7 @@ class AppStore {
 
   /** Picks up edits made outside Jotsy (another window, OneDrive sync) when the window regains focus. */
   private async reloadFromDisk() {
+    this.reloadRules();
     // A note with edits not yet on disk (waiting, being written, or failed) keeps its own text.
     const busy = (p: string) => this.timers.has(p) || this.writing.has(p) || this.failed.has(p);
     for (const path of [...this.docs.keys()]) {
@@ -1740,9 +1850,13 @@ class AppStore {
    * Trims the code file in `view` and ends it with a line break, as the settings say;
    * `keepCursorLines` while the user may go on typing.
    */
-  private autoTrim(view: EditorView | null, keepCursorLines = false) {
+  private autoTrim(view: EditorView | null, path: string, keepCursorLines = false) {
     if (!view) return;
-    const changes = cleanUp(view.state, { trim: this.trimOnSave, newline: this.finalNewline, keepCursorLines });
+    // .editorconfig overrides Settings; its "true" leaves Exactly one as it is.
+    const r = this.rules.get(path);
+    const newline: NewlineMode =
+      r?.finalNewline === undefined ? this.finalNewline : !r.finalNewline ? "none" : this.finalNewline === "one" ? "one" : "add";
+    const changes = cleanUp(view.state, { trim: r?.trim ?? this.trimOnSave, newline, keepCursorLines });
     if (changes) view.dispatch({ changes, userEvent: "delete.trim" });
   }
 

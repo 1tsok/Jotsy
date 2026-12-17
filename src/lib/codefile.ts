@@ -47,8 +47,8 @@ export function setIndentDefaults(d: IndentDefaults) {
   defaults = { ...d };
 }
 
-/** Where a file's indent came from: the file itself, the defaults, or the user's pick for it. */
-type IndentSource = "file" | "default" | "chosen";
+/** Where a file's indent came from: the file itself, the defaults, .editorconfig, or the user's pick for it. */
+export type IndentSource = "file" | "default" | "editorconfig" | "chosen";
 const sourceFacet = Facet.define<IndentSource, IndentSource>({ combine: (v) => v[0] ?? "default" });
 const indentConf = new Compartment();
 
@@ -106,9 +106,29 @@ const indentPicking: Extension = [
   }),
 ];
 
-/** Applies the current defaults to a code file whose indent wasn't picked by hand; null for any other. */
+export const indentSource = (state: EditorState): IndentSource => state.facet(sourceFacet);
+
+/**
+ * Applies what an .editorconfig says about indentation (null: nothing) to a code file whose
+ * indent wasn't picked by hand. A part it leaves out comes from the file or the defaults.
+ */
+export function ruleIndent(state: EditorState, rule: { tabs?: boolean; size?: number } | null): StateEffect<unknown> | null {
+  const source = state.facet(sourceFacet);
+  if (!isCode(state) || source === "chosen") return null;
+  if (!rule || (rule.tabs === undefined && rule.size === undefined)) {
+    return source === "editorconfig" ? indentConf.reconfigure(startIndent(state.doc.toString())) : null;
+  }
+  const text = state.doc.toString();
+  const base = (defaults.detect ? detectIndent(text, rule.size) : null) ?? { tabs: defaults.tabs, size: defaults.size };
+  const indent = { tabs: rule.tabs ?? base.tabs, size: rule.size ?? base.size };
+  const now = indentIn(state)!;
+  if (source === "editorconfig" && now.tabs === indent.tabs && now.size === indent.size) return null;
+  return pickIndent.of({ indent, source: "editorconfig" });
+}
+
+/** Applies the current defaults to a code file whose indent wasn't picked by hand or set by .editorconfig; null for any other. */
 export function refreshIndent(state: EditorState): StateEffect<unknown> | null {
-  if (!isCode(state) || state.facet(sourceFacet) === "chosen") return null;
+  if (!isCode(state) || state.facet(sourceFacet) === "chosen" || state.facet(sourceFacet) === "editorconfig") return null;
   return indentConf.reconfigure(startIndent(state.doc.toString()));
 }
 
@@ -181,18 +201,21 @@ export function trimTrailing(state: EditorState, keepCursorLines = false): Chang
 
 /** What ends a code file: left as is, a line break added if missing, or exactly one line break. */
 export type FinalNewline = "off" | "add" | "one";
+/** Also "none", which .editorconfig asks for with insert_final_newline = false: no line break at the end. */
+export type NewlineMode = FinalNewline | "none";
 
 /**
  * The change that ends a code file the way `mode` says; null if it already does. An empty
  * file stays empty. With `keepCursorLines`, blank lines at the end with a cursor in them stay.
  */
-export function finalNewline(state: EditorState, mode: FinalNewline, keepCursorLines = false): ChangeSpec | null {
+export function finalNewline(state: EditorState, mode: NewlineMode, keepCursorLines = false): ChangeSpec | null {
   const text = state.doc.toString();
   if (mode === "off" || !isCode(state) || !text.trim()) return null;
   const end = text.length;
   // Line breaks, and blank lines between them, after the last text.
   let from = /(\n[ \t]*)*$/.exec(text)!.index;
   const typing = keepCursorLines && state.selection.ranges.some((r) => r.head > from);
+  if (mode === "none") return typing || from === end ? null : { from, to: end, insert: "" };
   if (mode === "add" || typing) from = end;
   if (from === end && text.endsWith("\n")) return null;
   if (text.slice(from) === "\n") return null;
@@ -203,7 +226,7 @@ export function finalNewline(state: EditorState, mode: FinalNewline, keepCursorL
  * Everything the save settings ask of a code file, as one change (one undo step): trailing
  * whitespace off, then the final newline; null when there is nothing to do.
  */
-export function cleanUp(state: EditorState, opts: { trim: boolean; newline: FinalNewline; keepCursorLines?: boolean }): ChangeSet | null {
+export function cleanUp(state: EditorState, opts: { trim: boolean; newline: NewlineMode; keepCursorLines?: boolean }): ChangeSet | null {
   const trimmed = state.update({ changes: opts.trim ? trimTrailing(state, opts.keepCursorLines) : [] });
   const nl = finalNewline(trimmed.state, opts.newline, opts.keepCursorLines);
   const changes = nl ? trimmed.changes.compose(ChangeSet.of(nl, trimmed.state.doc.length)) : trimmed.changes;
