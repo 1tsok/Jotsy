@@ -39,6 +39,11 @@ import {
   Code,
   MessageSquare,
   Eraser,
+  FileDiff,
+  GitCompare,
+  Pin,
+  PinOff,
+  ScrollText,
   CopyMinus,
   ListX,
   Merge,
@@ -89,6 +94,8 @@ import {
   ArrowDownAZ,
   ArrowUpZA,
   X,
+  SquareX,
+  CopyX,
   Space,
   ArrowRightToLine,
   Ruler,
@@ -97,7 +104,7 @@ import {
   Languages,
   FileSearch,
 } from "@lucide/svelte";
-import { app } from "./app.svelte";
+import { app, isDiskCopy } from "./app.svelte";
 import { isCode, isJson, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
 import { ENCODING_CHOICES, EOL_CHOICES, EOL_LABELS, encodingLabel, sameEncoding, type FileFormat } from "./fileformat";
 import { hotkeys, type CommandId } from "./hotkeys.svelte";
@@ -424,21 +431,36 @@ export function fileMenu(path: string): MenuEntry[] {
 }
 
 /** Menu for a tab. The only one a file outside the vault has, as the tree doesn't show it. */
-export function tabMenu(path: string, close: () => void): MenuEntry[] {
+export function tabMenu(path: string, close: () => void, split = false): MenuEntry[] {
+  // The saved text "Compare with disk" shows: nothing to do with it but close it.
+  if (isDiskCopy(path)) return [{ label: "Close", icon: X, action: close }];
   const unsaved: MenuEntry[] = app.unsaved.has(path)
     ? [
         { label: "Save", icon: Save, shortcut: path === app.active ? hotkeys.key("save") : undefined, action: () => void app.saveFile(path) },
         { label: "Revert file", icon: Undo2, action: () => app.revert(path) },
+        { label: "Compare with disk", icon: FileDiff, action: () => app.compareWithDisk(path) },
         "sep",
       ]
     : [];
+  const pinned = app.isPinned(path);
   return [
     ...unsaved,
+    pinned
+      ? { label: "Unpin tab", icon: PinOff, action: () => app.togglePin(path) }
+      : { label: "Pin tab", icon: Pin, action: () => app.togglePin(path) },
+    "sep",
+    { label: "Compare with…", icon: GitCompare, action: () => void app.compareWith(path) },
+    "sep",
     { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
     { label: "Copy path", icon: Clipboard, action: () => app.copyPath(path, true) },
     "sep",
-    // The hotkey closes the main pane's active tab, whichever tab was clicked.
-    { label: "Close", icon: X, shortcut: path === app.active ? hotkeys.key("closeTab") : undefined, action: close },
+    // The hotkey closes the main pane's active tab, whichever tab was clicked, but not a pinned one.
+    { label: "Close", icon: X, shortcut: path === app.active && !pinned ? hotkeys.key("closeTab") : undefined, action: close },
+    // Pinned tabs stay open whichever of these is used.
+    { label: "Close others", icon: SquareX, action: () => void app.closeTabs(path, "others", split) },
+    { label: "Close to the right", icon: ArrowRightToLine, action: () => void app.closeTabs(path, "right", split) },
+    { label: "Close saved", icon: CircleCheck, action: () => void app.closeTabs(path, "saved", split) },
+    { label: "Close all", icon: CopyX, action: () => void app.closeTabs(path, "all", split) },
   ];
 }
 
@@ -719,6 +741,17 @@ export function editorMenu(
             disabled: trimTrailing(view.state).length === 0,
             shortcut: hotkeys.key("trimWhitespace") || undefined,
             action: () => app.trimWhitespace(view),
+          },
+          {
+            label: "Follow file changes",
+            icon: ScrollText,
+            checked: app.following.has(app.active ?? ""),
+            action: () => {
+              const path = app.active;
+              if (!path) return;
+              if (app.following.has(path)) app.unfollow(path);
+              else app.setFollow(path, true);
+            },
           },
           {
             label: "Toggle comment",

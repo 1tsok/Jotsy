@@ -4,7 +4,8 @@
   import { SquarePen, FolderPlus, ArrowDownAZ, ArrowUpAZ, ChevronsDownUp, ChevronsUpDown, GalleryVertical } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
-  import { FileText, Folder } from "@lucide/svelte";
+  import { Folder } from "@lucide/svelte";
+  import { fileIcon } from "$lib/fileicons";
   import { api, baseName, displayName } from "$lib/api";
   import { emptyAreaMenu } from "$lib/menus";
   import TreeNode from "./TreeNode.svelte";
@@ -197,7 +198,7 @@
   {#if app.drag && dragLabel}
     <div class="drag-label" style:left="{app.drag.x + 14}px" style:top="{app.drag.y + 14}px" aria-hidden="true">
       <span class="drag-name">
-        {#if dragLabel.dir}<Folder size={14} strokeWidth={1.75} />{:else}<FileText size={14} strokeWidth={1.75} />{/if}
+        {#if dragLabel.dir}<Folder size={14} strokeWidth={1.75} />{:else}{@const icon = fileIcon(dragLabel.name)}<icon.Icon size={14} strokeWidth={1.75} />{/if}
         {dragLabel.name}
       </span>
       {#if dragLabel.where}<span class="drag-where">{dragLabel.where}</span>{/if}

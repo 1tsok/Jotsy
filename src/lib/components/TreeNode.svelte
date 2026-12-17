@@ -1,6 +1,7 @@
 <script lang="ts">
   // One row of the file tree, rendering its children recursively.
-  import { ChevronRight, ChevronDown, FileText } from "@lucide/svelte";
+  import { ChevronRight, ChevronDown } from "@lucide/svelte";
+  import { fileIcon } from "$lib/fileicons";
   import { app } from "$lib/app.svelte";
   import { displayName, parentDir, type Entry } from "$lib/api";
   import { fileMenu, folderMenu, selectionMenu } from "$lib/menus";
@@ -171,7 +172,8 @@
     {#if entry.is_dir}
       {#if open}<ChevronDown size={14} strokeWidth={1.75} />{:else}<ChevronRight size={14} strokeWidth={1.75} />{/if}
     {:else}
-      <FileText size={14} strokeWidth={1.75} />
+      {@const icon = fileIcon(entry.path)}
+      <icon.Icon size={14} strokeWidth={1.75} />
     {/if}
   </span>
   {#if renaming}

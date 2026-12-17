@@ -196,6 +196,19 @@
         </div>
         <div class="field">
           <div class="text">
+            <span>Indent guides</span>
+            <span class="hint">In code files: a line per indent level, brighter for the block with the cursor.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Indent guides">
+            {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
+              <button role="radio" aria-checked={app.indentGuides === o.on} class:on={app.indentGuides === o.on} onclick={() => app.setIndentGuides(o.on)}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
             <span>Wrap long lines</span>
             <span class="hint">
               In code files; notes always wrap.

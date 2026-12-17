@@ -32,6 +32,7 @@ import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, in
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
 import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
+import { indentationMarkers } from "@replit/codemirror-indentation-markers";
 import { fileLanguage } from "./codelang";
 
 const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
@@ -326,6 +327,26 @@ const numbersExt = (on: boolean): Extension =>
   on ? [lineNumbers({ domEventHandlers: { mousedown: selectLines } }), highlightActiveLineGutter()] : [];
 const wrapExt = (on: boolean): Extension => (on ? EditorView.lineWrapping : []);
 
+let showGuides = true;
+const guidesConf = new Compartment();
+// A faint line per indent level; the block holding the cursor's is drawn brighter.
+const guidesExt = (on: boolean): Extension =>
+  on
+    ? indentationMarkers({
+        highlightActiveBlock: true,
+        markerType: "fullScope",
+        thickness: 1,
+        colors: { light: "var(--border)", dark: "var(--border)", activeLight: "var(--text-3)", activeDark: "var(--text-3)" },
+      })
+    : [];
+
+/** Sets whether code files show indent guides; see `refreshGuides` for files already open. */
+export function setIndentGuides(on: boolean) {
+  showGuides = on;
+}
+export const refreshGuides = (state: EditorState): StateEffect<unknown> | null =>
+  isCode(state) ? guidesConf.reconfigure(guidesExt(showGuides)) : null;
+
 /** Sets whether code files show line numbers; see `refreshNumbers` for files already open. */
 export function setLineNumbers(on: boolean) {
   showNumbers = on;
@@ -575,6 +596,7 @@ export function codeFile(name: string, text: string): Extension {
     tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
     numbersConf.of(numbersExt(showNumbers)),
+    guidesConf.of(guidesExt(showGuides)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),
     codeFolding(),

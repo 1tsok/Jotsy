@@ -1,7 +1,7 @@
 // Global app state (Svelte 5 runes). One instance per window, imported by components.
 
 import { tick } from "svelte";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { EditorState, Transaction, type StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
@@ -18,6 +18,7 @@ import {
   type SearchHit,
   type DropResult,
 } from "./api";
+import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
 import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
 import { syncFocus, setCalloutMenu } from "./livemarks";
@@ -43,6 +44,8 @@ import {
   setWhitespace,
   setLineNumbers as setNumbersDefault,
   setWrapCode as setWrapDefault,
+  setIndentGuides as setGuidesDefault,
+  refreshGuides,
   refreshNumbers,
   refreshWrap,
   formatJson,
@@ -58,6 +61,20 @@ export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
 
 const SAVE_DELAY_MS = 500;
+const DISK_PREFIX = "disk:";
+/** How many closed tabs Ctrl+Shift+T can bring back. */
+const MAX_CLOSED_TABS = 20;
+/** A read-only copy of a file as it is on disk, for "Compare with disk"; not a file of its own. */
+export const isDiskCopy = (path: string | null | undefined) => !!path?.startsWith(DISK_PREFIX);
+const fileName = (abs: string) => abs.split(/[\\/]/).pop() ?? abs;
+/** Where a recent file lives, shortened to its last two folders: "…\shot_010\logs". */
+export function folderHint(abs: string): string {
+  const parts = abs.split(/[\\/]/).slice(0, -1);
+  return parts.length > 3 ? "…\\" + parts.slice(-2).join("\\") : parts.join("\\");
+}
+/** How often a followed log is checked for new lines. */
+const FOLLOW_POLL_MS = 1000;
+const countLines = (s: string) => s.split("\n").length - (s.endsWith("\n") ? 1 : 0);
 /** Unsaved edits to code files are backed up this long after typing stops, for the next start. */
 const BACKUP_DELAY_MS = 1000;
 
@@ -91,6 +108,7 @@ type Modal =
 
 /** The fields of the Edit link dialog. */
 export type LinkEdit = { text: string; url: string };
+/** One side of the compare view: its heading, the file name its language comes from, its text. */
 
 /** What the main window had open, restored on the next start. */
 interface Session {
@@ -98,6 +116,8 @@ interface Session {
   active: string | null;
   splitTabs: string[];
   splitPath: string | null;
+  /** Pinned tabs, in either pane. */
+  pinned?: string[];
   expanded: Record<string, boolean>;
   sidebarOpen: boolean;
   /** Cursor position per open note. */
@@ -116,6 +136,7 @@ const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
 
 const LINE_NUMBERS_KEY = "jotsy.lineNumbers";
 const WRAP_KEY = "jotsy.wrapCode";
+const GUIDES_KEY = "jotsy.indentGuides";
 
 /** A saved On/Off setting, handed to the editor before any file opens. */
 function loadFlag(key: string, fallback: boolean, apply: (on: boolean) => void): boolean {
@@ -211,6 +232,8 @@ class AppStore {
   lineNumbers = $state(loadFlag(LINE_NUMBERS_KEY, true, setNumbersDefault));
   /** Long lines in code files wrap (Settings → Editor, or the hotkey). Notes always wrap. */
   wrapCode = $state(loadFlag(WRAP_KEY, false, setWrapDefault));
+  /** Code files show indent guides (Settings → Editor). */
+  indentGuides = $state(loadFlag(GUIDES_KEY, true, setGuidesDefault));
   /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
   trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
   /** How code files end, seen to at the same moments as trimming (Settings → Editor). */
@@ -250,6 +273,20 @@ class AppStore {
   private savedText = new Map<string, string | null>();
   /** Code files with edits not saved yet: they're saved on Ctrl+S only. Marks their tabs. */
   unsaved = new SvelteSet<string>();
+  /**
+   * Code files checked each second for lines another app writes (logs): true while the view
+   * follows them to the end, false while it stays where the user scrolled. .log files start in it.
+   */
+  following = new SvelteMap<string, boolean>();
+  /** Lines added to a followed file since its view stopped following. */
+  newLines = new SvelteMap<string, number>();
+  private stamps = new Map<string, string>();
+  /** .log files the user stopped following: not followed again on their own. */
+  private unfollowed = new Set<string>();
+  private polling = false;
+  private followedActive: string | null = null;
+  /** Until then, scrolling is ours (to the end), not the user's. */
+  private ownScrollUntil = 0;
   /** Backups of unsaved edits, written a moment after typing stops (main window only). */
   private backupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Code files whose unsaved edits have a backup on disk. */
@@ -269,6 +306,7 @@ class AppStore {
     setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("focus", () => this.reloadFromDisk());
+    setInterval(() => void this.pollFollowed(), FOLLOW_POLL_MS);
     void this.checkForUpdate();
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
@@ -323,12 +361,16 @@ class AppStore {
   saveSession() {
     if (!this.keepsSession) return;
     clearTimeout(this.sessionTimer);
-    const open = [...new Set([...this.tabs, ...this.splitTabs])];
+    // Compare tabs aren't files: they don't come back after a restart.
+    const tabs = this.tabs.filter((p) => !isDiskCopy(p));
+    const splitTabs = this.splitTabs.filter((p) => !isDiskCopy(p));
+    const open = [...new Set([...tabs, ...splitTabs])];
     const session: Session = {
-      tabs: this.tabs,
+      tabs,
       active: this.active,
-      splitTabs: this.splitTabs,
-      splitPath: this.splitPath,
+      splitTabs,
+      splitPath: isDiskCopy(this.splitPath) ? (splitTabs[0] ?? null) : this.splitPath,
+      pinned: [...this.pinned].filter((p) => open.includes(p)),
       expanded: this.expanded,
       sidebarOpen: this.sidebarOpen,
       cursors: Object.fromEntries(open.map((p) => [p, this.cursorOf(p)])),
@@ -374,13 +416,14 @@ class AppStore {
     };
     const tabs: string[] = [];
     for (const p of s.tabs ?? []) if (await load(p)) tabs.push(p);
+    for (const p of s.pinned ?? []) this.pinned.add(p);
     // Edits whose tab the session lost still get one.
     for (const p of kept.keys()) if (!tabs.includes(p) && !(s.splitTabs ?? []).includes(p) && (await load(p))) tabs.push(p);
     const splitTabs: string[] = [];
     for (const p of s.splitTabs ?? []) if (await load(p)) splitTabs.push(p);
-    this.tabs = tabs;
+    this.tabs = this.pinnedFirst(tabs);
     if (splitTabs.length) {
-      this.splitTabs = splitTabs;
+      this.splitTabs = this.pinnedFirst(splitTabs);
       this.splitPath = s.splitPath && splitTabs.includes(s.splitPath) ? s.splitPath : splitTabs[0];
     }
     const active = s.active && tabs.includes(s.active) ? s.active : tabs[0];
@@ -592,6 +635,11 @@ class AppStore {
       }
     }
     this.tabs = this.tabs.map(map);
+    for (const k of [...this.pinned]) {
+      if (map(k) === k) continue;
+      this.pinned.delete(k);
+      this.pinned.add(map(k));
+    }
     if (this.active) this.active = map(this.active);
     this.splitTabs = this.splitTabs.map(map);
     if (this.splitPath) this.splitPath = map(this.splitPath);
@@ -852,6 +900,175 @@ class AppStore {
 
   // ---------- Files outside the structure ----------
 
+  // ---------- Compare ----------
+
+  /**
+   * Two files compared in the split view: `a` in the main pane, `b` in the split pane, each
+   * marking its side of the differences. Shown while both are the panes' front tabs.
+   */
+  diff = $state<{ a: string; b: string } | null>(null);
+  /** The changed stretches, while the comparison is shown. */
+  diffChunks = $state<DiffChunk[]>([]);
+  private diffTimer: ReturnType<typeof setTimeout> | undefined;
+  private scrollSynced = new WeakSet<HTMLElement>();
+  private syncingScroll = false;
+
+  /** Whether the comparison is on screen: its files are the two panes' front tabs. */
+  get diffShown(): boolean {
+    const d = this.diff;
+    return !!d && this.active === d.a && this.splitPath === d.b;
+  }
+
+  /** Compares an open file with another open tab: this one on the left, the other in the split pane. */
+  async compareWith(path: string) {
+    const others = [...new Set([...this.tabs, ...this.splitTabs])].filter((p) => p !== path && this.docs.has(p) && !isDiskCopy(p));
+    if (!others.length) return this.fail("Open another file in a tab to compare with.");
+    const picked = await this.pick({
+      title: `Compare "${displayName(path)}" with`,
+      placeholder: "Search open tabs",
+      options: others.map((p) => ({ value: p, label: displayName(p), hint: isExternal(p) ? folderHint(p.slice(4)) : undefined })),
+    });
+    if (picked) await this.startDiff(path, picked);
+  }
+
+  /** Compares a code file's unsaved edits (left) with the file as it is on disk (right, read-only). */
+  async compareWithDisk(path: string) {
+    const disk = this.savedText.get(path);
+    if (typeof disk !== "string") return;
+    const id = DISK_PREFIX + path;
+    // A fresh copy each time: what's on disk may have changed.
+    if (this.splitTabs.includes(id)) await this.closeSplitTab(id, { save: false });
+    this.docs.delete(id);
+    this.loadDoc(id, disk);
+    await this.startDiff(path, id);
+  }
+
+  private async startDiff(a: string, b: string) {
+    if (this.splitTabs.includes(a) && !this.tabs.includes(a)) await this.closeSplitTab(a);
+    if (this.active !== a && !(await this.open(a))) return;
+    // The right side leaves the main pane, so the two can sit next to each other.
+    if (this.tabs.includes(b) && b !== a) await this.close(b);
+    await this.openToRight(b);
+    this.endDiff();
+    this.diff = { a, b };
+    this.refreshDiffSoon(0);
+  }
+
+  /** Stops comparing: the marks and gaps go, both files stay open. */
+  endDiff() {
+    const d = this.diff;
+    this.diff = null;
+    this.diffChunks = [];
+    if (!d) return;
+    const clear = setDiff.of(null);
+    for (const v of [this.view, this.splitView]) if (v && hasDiffMarks(v.state)) v.dispatch({ effects: clear });
+    for (const p of [d.a, d.b]) {
+      const doc = this.docs.get(p);
+      if (doc && hasDiffMarks(doc.state)) doc.state = doc.state.update({ effects: clear }).state;
+      const kept = this.splitStates.get(p);
+      if (kept && hasDiffMarks(kept)) this.splitStates.set(p, kept.update({ effects: clear }).state);
+    }
+  }
+
+  /** Works the comparison out again shortly (after typing, or a pane showing another tab). */
+  private refreshDiffSoon(delay = 150) {
+    if (!this.diff) return;
+    clearTimeout(this.diffTimer);
+    this.diffTimer = setTimeout(() => this.refreshDiff(), delay);
+  }
+
+  private refreshDiff() {
+    const va = this.view;
+    const vb = this.splitView;
+    if (!this.diffShown || !va || !vb) {
+      // One side is behind another tab: the panes show no marks until both are back.
+      for (const v of [va, vb]) if (v && hasDiffMarks(v.state)) v.dispatch({ effects: setDiff.of(null) });
+      this.diffChunks = [];
+      return;
+    }
+    const r = compareDocs(va.state.doc, vb.state.doc);
+    va.dispatch({ effects: setDiff.of(r.a) });
+    vb.dispatch({ effects: setDiff.of(r.b) });
+    this.diffChunks = r.chunks;
+    for (const [from, to] of [[va, vb], [vb, va]]) {
+      if (this.scrollSynced.has(from.scrollDOM)) continue;
+      this.scrollSynced.add(from.scrollDOM);
+      from.scrollDOM.addEventListener("scroll", () => this.syncScroll(from.scrollDOM));
+    }
+  }
+
+  /** Scrolling one side of the comparison scrolls the other the same way. */
+  private syncScroll(from: HTMLElement) {
+    if (this.syncingScroll || !this.diffShown || !this.view || !this.splitView) return;
+    const to = from === this.view.scrollDOM ? this.splitView.scrollDOM : this.view.scrollDOM;
+    this.syncingScroll = true;
+    to.scrollTop = from.scrollTop;
+    to.scrollLeft = from.scrollLeft;
+    requestAnimationFrame(() => (this.syncingScroll = false));
+  }
+
+  /** Moves to the next (or previous) change in the pane with focus, wrapping around. */
+  stepDiff(next: boolean) {
+    const chunks = this.diffChunks;
+    const left = !this.splitView?.hasFocus;
+    const view = left ? this.view : this.splitView;
+    if (!chunks.length || !view) return;
+    const at = (c: DiffChunk) => (left ? c.fromA : c.fromB);
+    const head = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(head);
+    const target = next
+      ? (chunks.find((c) => at(c) > line.to) ?? chunks[0])
+      : ([...chunks].reverse().find((c) => at(c) < line.from) ?? chunks[chunks.length - 1]);
+    const pos = Math.min(at(target), view.state.doc.length);
+    view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+    view.focus();
+  }
+
+  /** A split tab's name: a disk copy says so. */
+  tabLabel(path: string): string {
+    return isDiskCopy(path) ? `${displayName(path.slice(DISK_PREFIX.length))} · on disk` : displayName(path);
+  }
+
+  // ---------- Recent files ----------
+
+  /** Outside files opened lately, newest first (absolute paths); read when the main menu opens. */
+  recent = $state<string[]>([]);
+
+  async loadRecent() {
+    try {
+      this.recent = await api.recentFiles();
+    } catch {
+      this.recent = [];
+    }
+  }
+
+  async openRecent(abs: string) {
+    try {
+      await this.open(await api.openRecent(abs), { newTab: true });
+    } catch (e) {
+      this.fail(e);
+      void this.loadRecent();
+    }
+  }
+
+  /** "More recent files…": the whole list, searchable, with a way to clear it. */
+  async pickRecent() {
+    await this.loadRecent();
+    const CLEAR = "\0clear";
+    const picked = await this.pick({
+      title: "Recent files",
+      placeholder: "Search recent files",
+      options: [
+        ...this.recent.map((abs) => ({ value: abs, label: fileName(abs), hint: folderHint(abs) })),
+        { value: CLEAR, label: "Clear recent files" },
+      ],
+    });
+    if (picked === CLEAR) {
+      await api.clearRecent().catch((e) => this.fail(e));
+      this.recent = [];
+    } else if (picked) await this.openRecent(picked);
+  }
+
   async openFile() {
     try {
       const path = await api.pickOpenFile();
@@ -1092,7 +1309,7 @@ class AppStore {
 
   /** Reads what .editorconfig says about a code file, and applies its indentation. */
   private async loadRules(path: string) {
-    if (!isCodePath(path)) return;
+    if (!isCodePath(path) || isDiskCopy(path)) return;
     let rules: EditorRules | null = null;
     if (this.useEditorConfig) {
       rules = await api.editorConfigFiles(path).then(rulesFor, () => null);
@@ -1265,8 +1482,8 @@ class AppStore {
       if (!this.tabs.includes(path)) {
         const i = this.active ? this.tabs.indexOf(this.active) : -1;
         // A code file with unsaved edits keeps its tab.
-        if (opts.newTab || i < 0 || this.unsaved.has(this.tabs[i])) {
-          const at = i < 0 ? this.tabs.length : i + 1;
+        if (opts.newTab || i < 0 || this.unsaved.has(this.tabs[i]) || this.pinned.has(this.tabs[i])) {
+          const at = this.newTabIndex(this.tabs, i);
           this.tabs = [...this.tabs.slice(0, at), path, ...this.tabs.slice(at)];
         } else {
           const replaced = this.tabs[i];
@@ -1312,6 +1529,7 @@ class AppStore {
 
   /** Makes the sidebar follow a tab that just became active. */
   private selectInTree(path: string) {
+    if (isDiskCopy(path)) return;
     this.multiSelected = [];
     this.selectedPath = isExternal(path) ? null : path;
     if (this.autoReveal) this.revealActive(path);
@@ -1331,6 +1549,7 @@ class AppStore {
     this.indentRuled = indentSource(st) === "editorconfig";
     this.rulesNow = this.rules.get(path) ?? null;
     this.loadFormat(path);
+    this.refreshDiffSoon(50);
     if (this.view) {
       this.view.setState(st);
       this.view.dispatch({ effects: EditorView.scrollIntoView(st.selection.main.head, { y: "nearest" }) });
@@ -1341,6 +1560,7 @@ class AppStore {
 
   attachView(view: EditorView) {
     this.view = view;
+    view.scrollDOM.addEventListener("scroll", () => this.onScroll());
     if (this.active) {
       const st = this.docs.get(this.active)!.state;
       view.setState(st);
@@ -1360,7 +1580,14 @@ class AppStore {
     this.back = this.back.filter((p) => p !== path);
     this.fwd = this.fwd.filter((p) => p !== path);
     this.syncHistory();
-    if (!this.splitTabs.includes(path)) this.dropDoc(path);
+    if (!this.splitTabs.includes(path)) {
+      this.dropDoc(path);
+      this.pinned.delete(path);
+    }
+    if (!isDiskCopy(path)) {
+      this.closedTabs = [...this.closedTabs.filter((p) => p !== path), path].slice(-MAX_CLOSED_TABS);
+    }
+    if (this.diff?.a === path) this.endDiff();
     if (this.active === path) {
       const next = this.tabs[Math.min(i, this.tabs.length - 1)];
       if (next) this.activate(next);
@@ -1375,11 +1602,97 @@ class AppStore {
     return true;
   }
 
-  /** Moves a tab to a new index (drag and drop). */
+  /** Moves a tab to a new index (drag and drop), within its group: pinned tabs stay first. */
   moveTab(path: string, toIndex: number) {
-    const rest = this.tabs.filter((p) => p !== path);
-    const i = Math.max(0, Math.min(toIndex, rest.length));
-    this.tabs = [...rest.slice(0, i), path, ...rest.slice(i)];
+    this.tabs = this.moveWithin(this.tabs, path, toIndex);
+  }
+
+  private moveWithin(list: string[], path: string, toIndex: number): string[] {
+    const rest = list.filter((p) => p !== path);
+    const pins = this.pinnedCount(rest);
+    const [lo, hi] = this.pinned.has(path) ? [0, pins] : [pins, rest.length];
+    const i = Math.max(lo, Math.min(toIndex, hi));
+    return [...rest.slice(0, i), path, ...rest.slice(i)];
+  }
+
+  // ---------- Pinned tabs ----------
+
+  /** Pinned tabs: first in their pane, kept when another file opens, not closed by Ctrl+W. */
+  pinned = new SvelteSet<string>();
+
+  isPinned(path: string): boolean {
+    return this.pinned.has(path);
+  }
+
+  /** How many tabs at the start of `list` are pinned. */
+  pinnedCount(list: string[]): number {
+    return list.filter((p) => this.pinned.has(p)).length;
+  }
+
+  /** Pinned tabs first, each group in its own order. */
+  private pinnedFirst(list: string[]): string[] {
+    return [...list.filter((p) => this.pinned.has(p)), ...list.filter((p) => !this.pinned.has(p))];
+  }
+
+  /** Pins a tab (it goes to the end of the pinned ones) or unpins it (to the start of the rest). */
+  togglePin(path: string) {
+    if (this.pinned.has(path)) this.pinned.delete(path);
+    else this.pinned.add(path);
+    const place = (list: string[]) => {
+      if (!list.includes(path)) return list;
+      const rest = list.filter((p) => p !== path);
+      const at = this.pinnedCount(rest);
+      return [...rest.slice(0, at), path, ...rest.slice(at)];
+    };
+    this.tabs = place(this.tabs);
+    this.splitTabs = place(this.splitTabs);
+    this.saveSessionSoon();
+  }
+
+  /** A pane's index for a new tab: after `i`, but never among the pinned tabs before it ends. */
+  private newTabIndex(list: string[], i: number): number {
+    return Math.max(i < 0 ? list.length : i + 1, this.pinnedCount(list));
+  }
+
+  /** Ctrl+W: closes the main pane's active tab, unless it's pinned. */
+  closeActiveTab() {
+    if (this.active && !this.pinned.has(this.active)) void this.close(this.active);
+  }
+
+  // ---------- Closing several tabs ----------
+
+  /**
+   * Closes a pane's tabs that `which` picks, around `path` (the tab whose menu was used).
+   * Pinned tabs stay. Stops if an unsaved file's question is cancelled.
+   */
+  async closeTabs(path: string, which: "others" | "right" | "saved" | "all", split = false) {
+    const list = split ? this.splitTabs : this.tabs;
+    const at = list.indexOf(path);
+    const picked = list.filter((p, i) => {
+      if (this.pinned.has(p)) return false;
+      if (which === "others") return p !== path;
+      if (which === "right") return i > at;
+      if (which === "saved") return !this.unsaved.has(p);
+      return true;
+    });
+    // The tab the menu was used on stays in front, if it stays.
+    if (!split && which !== "all" && this.active !== path && !picked.includes(path) && this.tabs.includes(path)) await this.open(path);
+    for (const p of picked) {
+      const ok = split ? await this.closeSplitTab(p) : await this.close(p);
+      if (!ok) return;
+    }
+  }
+
+  /** Main pane tabs closed lately, newest last, for Ctrl+Shift+T. */
+  private closedTabs: string[] = [];
+
+  /** Ctrl+Shift+T: opens the main pane's most recently closed tab again. */
+  async reopenClosed() {
+    while (this.closedTabs.length) {
+      const p = this.closedTabs.pop()!;
+      if (this.tabs.includes(p)) continue;
+      if (await this.open(p, { newTab: true })) return;
+    }
   }
 
   /** A note that can't be opened any more (deleted, moved outside Jotsy) drops out of history. */
@@ -1442,7 +1755,7 @@ class AppStore {
       if (!this.docs.has(path)) this.loadDoc(path, text);
       if (!this.splitTabs.includes(path)) {
         const i = this.splitPath ? this.splitTabs.indexOf(this.splitPath) : -1;
-        const at = i < 0 ? this.splitTabs.length : i + 1;
+        const at = this.newTabIndex(this.splitTabs, i);
         this.splitTabs = [...this.splitTabs.slice(0, at), path, ...this.splitTabs.slice(at)];
       }
       this.openSplitTab(path);
@@ -1455,6 +1768,7 @@ class AppStore {
     if (!this.splitTabs.includes(path)) return;
     this.splitPath = path;
     this.selectInTree(path);
+    this.refreshDiffSoon(50);
   }
 
   /** Closes a split tab; closing the last one closes the pane. */
@@ -1462,6 +1776,7 @@ class AppStore {
     const i = this.splitTabs.indexOf(path);
     if (i < 0) return true;
     if (opts.save !== false && !(await this.settle(path, this.tabs.includes(path)))) return false;
+    if (this.diff?.b === path) this.endDiff();
     this.splitTabs = this.splitTabs.filter((p) => p !== path);
     this.splitStates.delete(path);
     if (this.splitTabs.length === 0) {
@@ -1474,14 +1789,13 @@ class AppStore {
     if (!this.tabs.includes(path)) {
       if (opts.save !== false) await this.flushOne(path);
       this.dropDoc(path);
+      this.pinned.delete(path);
     }
     return true;
   }
 
   moveSplitTab(path: string, toIndex: number) {
-    const rest = this.splitTabs.filter((p) => p !== path);
-    const i = Math.max(0, Math.min(toIndex, rest.length));
-    this.splitTabs = [...rest.slice(0, i), path, ...rest.slice(i)];
+    this.splitTabs = this.moveWithin(this.splitTabs, path, toIndex);
   }
 
   /** The split pane's editor state for `path`: the kept one (cursor, undo) unless the text changed meanwhile. */
@@ -1578,13 +1892,112 @@ class AppStore {
     if (this.active === path) this.done = progress(text);
   }
 
+  // ---------- Following logs ----------
+
+  /** Starts or stops following a code file's new lines; following jumps to the end. */
+  setFollow(path: string, on: boolean) {
+    this.unfollowed.delete(path);
+    this.following.set(path, on);
+    if (on) {
+      this.newLines.delete(path);
+      this.scrollToEnd(path);
+      void this.pollFollowed();
+    }
+  }
+
+  /** Stops checking the file for new lines at all (the editor menu's toggle). */
+  unfollow(path: string) {
+    this.following.delete(path);
+    this.newLines.delete(path);
+    this.stamps.delete(path);
+    this.unfollowed.add(path);
+  }
+
+  /** Whether the main view shows its last line. */
+  private atEnd(view: EditorView): boolean {
+    const end = view.coordsAtPos(view.state.doc.length);
+    return !!end && end.top < view.scrollDOM.getBoundingClientRect().bottom;
+  }
+
+  private scrollToEnd(path: string) {
+    const view = this.active === path ? this.view : null;
+    if (!view) return;
+    this.ownScrollUntil = Date.now() + 400;
+    view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.length, { y: "end" }) });
+  }
+
+  /** Scrolling up leaves the end: new lines then arrive without moving the view. Back at the end, it follows again. */
+  private onScroll() {
+    const path = this.active;
+    const view = this.view;
+    if (!path || !view || !this.following.has(path) || Date.now() < this.ownScrollUntil) return;
+    const end = this.atEnd(view);
+    if (end !== this.following.get(path)) this.following.set(path, end);
+    if (end) this.newLines.delete(path);
+  }
+
+  /** Checks the shown followed files for changes, and takes in what was written. */
+  private async pollFollowed() {
+    if (this.polling || document.hidden) return;
+    this.polling = true;
+    try {
+      const shown = [this.active, this.splitPath].filter((p): p is string => !!p && this.savedText.has(p) && !isDiskCopy(p));
+      for (const path of shown) {
+        // A .log file starts followed, scrolled to its end.
+        if (!this.following.has(path) && !this.unfollowed.has(path) && /\.log$/i.test(path)) this.setFollow(path, true);
+      }
+      // A tab brought back to the front shows its end again if it follows.
+      if (this.active !== this.followedActive) {
+        this.followedActive = this.active;
+        if (this.active && this.following.get(this.active)) this.scrollToEnd(this.active);
+      }
+      for (const path of shown) if (this.following.has(path)) await this.pollOne(path);
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async pollOne(path: string) {
+    // Unsaved edits here: the window-focus check asks about them instead.
+    if (this.unsaved.has(path)) return;
+    try {
+      const stamp = await api.fileStamp(path);
+      if (!stamp || stamp === this.stamps.get(path)) return;
+      const disk = await api.readNote(path);
+      if (this.unsaved.has(path) || !this.docs.has(path) || !this.following.has(path)) return;
+      this.stamps.set(path, stamp);
+      const old = this.savedText.get(path) ?? "";
+      if (disk === old) return;
+      if (disk.startsWith(old)) this.appendDoc(path, disk.slice(old.length));
+      else this.loadFromDisk(path, disk);
+      this.savedText.set(path, disk);
+      this.markUnsaved(path);
+      const added = disk.startsWith(old) ? countLines(disk.slice(old.length)) : 0;
+      if (this.following.get(path)) this.scrollToEnd(path);
+      else if (added) this.newLines.set(path, (this.newLines.get(path) ?? 0) + added);
+    } catch {
+      // Gone or locked for a moment: tried again next second.
+    }
+  }
+
+  /** Adds text another app wrote at the end of a file; not an undo step. */
+  private appendDoc(path: string, text: string) {
+    const doc = this.docs.get(path);
+    if (!doc) return;
+    const annotations = [syncAnnotation.of(true), Transaction.addToHistory.of(false)];
+    const spec = (len: number) => ({ changes: { from: len, insert: text }, annotations });
+    if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
+    else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state.doc.length));
+  }
+
   /** Picks up edits made outside Jotsy (another window, OneDrive sync) when the window regains focus. */
   private async reloadFromDisk() {
     this.reloadRules();
     // A note with edits not yet on disk (waiting, being written, or failed) keeps its own text.
     const busy = (p: string) => this.timers.has(p) || this.writing.has(p) || this.failed.has(p);
     for (const path of [...this.docs.keys()]) {
-      if (busy(path)) continue;
+      if (busy(path) || isDiskCopy(path)) continue;
       try {
         const disk = await api.readNote(path);
         // The user may have typed, or a save may have started, while the file was read.
@@ -1626,6 +2039,7 @@ class AppStore {
 
   /** `local` is false for text copied in (from the other split pane or from disk): nothing to save. */
   private changed(path: string, doc: string, local: boolean) {
+    if (this.diff && (path === this.diff.a || path === this.diff.b)) this.refreshDiffSoon();
     if (this.active === path) this.done = progress(doc);
     // Code files wait for Ctrl+S.
     if (this.savedText.has(path)) return this.markUnsaved(path, doc);
@@ -1863,6 +2277,13 @@ class AppStore {
     this.updateEditors(refreshWrap);
   }
 
+  setIndentGuides(on: boolean) {
+    this.indentGuides = on;
+    localStorage.setItem(GUIDES_KEY, String(on));
+    setGuidesDefault(on);
+    this.updateEditors(refreshGuides);
+  }
+
   toggleWrapCode() {
     this.setWrapCode(!this.wrapCode);
   }
@@ -1950,7 +2371,7 @@ class AppStore {
 
   private loadFormat(path: string) {
     this.format = null;
-    if (isNoteFile(path)) return;
+    if (isNoteFile(path) || isDiskCopy(path)) return;
     api.fileFormat(path).then(
       (f) => {
         if (this.active === path) this.format = f;

@@ -1,11 +1,13 @@
 <script lang="ts">
   // A row of tabs with Chrome-like dragging. Used for the main pane and the split pane.
+  // Each tab has an icon for its file type and keeps its name readable; tabs that don't fit
+  // scroll (the mouse wheel scrolls the row), and a list at the end finds any of them.
   import { tick } from "svelte";
   import { flip } from "svelte/animate";
   import { cubicOut } from "svelte/easing";
-  import { ExternalLink, Plus, X } from "@lucide/svelte";
-  import { displayName, isExternal } from "$lib/api";
-  import { app } from "$lib/app.svelte";
+  import { ChevronDown, Pin, Plus, X } from "@lucide/svelte";
+  import { fileIcon } from "$lib/fileicons";
+  import { app, isDiskCopy } from "$lib/app.svelte";
   import { tabMenu } from "$lib/menus";
 
   let {
@@ -16,6 +18,7 @@
     onMove,
     onNew,
     newTitle = "New tab",
+    split = false,
   }: {
     tabs: string[];
     active: string | null;
@@ -24,7 +27,13 @@
     onMove: (path: string, toIndex: number) => void;
     onNew: () => void;
     newTitle?: string;
+    /** The split pane's tabs, for the tab menu's "Close others" and the like. */
+    split?: boolean;
   } = $props();
+
+  // Pinned tabs come first in `tabs` and sit apart; dragging stays within a group.
+  let pinnedTabs = $derived(tabs.filter((p) => app.isPinned(p)));
+  let restTabs = $derived(tabs.filter((p) => !app.isPinned(p)));
 
   // The dragged tab follows the pointer along the row; once its center passes a neighbor's
   // center the tabs swap, and the neighbors slide into place (animate:flip).
@@ -36,7 +45,7 @@
   function onPointerDown(e: PointerEvent, path: string) {
     if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
     const el = e.currentTarget as HTMLElement;
-    press = { path, el, x0: e.clientX, left0: el.offsetLeft, id: e.pointerId };
+    press = { path, el, x0: e.clientX, left0: el.parentElement!.offsetLeft, id: e.pointerId };
     // Listen on the window: when the tab swaps places Svelte moves its DOM node, which drops
     // pointer capture, and the pointer can leave the row. Element listeners would stop there.
     window.addEventListener("pointermove", onPointerMove);
@@ -53,25 +62,30 @@
       el.style.transition = "none";
       onOpen(path);
     }
-    const els = [...el.parentElement!.querySelectorAll<HTMLElement>(".tab")];
+    // Measured on the slots around the tabs: a slot sliding into place (animate:flip) has a
+    // transform, which makes it what the tab inside measures from, but not what it measures from.
+    const slot = el.parentElement!;
+    const els = [...slot.parentElement!.children].filter((c): c is HTMLElement => c.classList.contains("slot"));
     const first = els[0], last = els[els.length - 1];
     const minLeft = first.offsetLeft;
-    const maxLeft = last.offsetLeft + last.offsetWidth - el.offsetWidth;
+    const maxLeft = last.offsetLeft + last.offsetWidth - slot.offsetWidth;
     const left = Math.max(minLeft, Math.min(maxLeft, press.left0 + e.clientX - press.x0));
-    el.style.transform = `translateX(${left - el.offsetLeft}px)`;
+    el.style.transform = `translateX(${left - slot.offsetLeft}px)`;
 
     // Swap with a neighbor once the dragged tab's leading edge passes the neighbor's center.
     // (Comparing centers fails at the ends: a tab wider than the first or last one is
     // clamped before its center can pass that tab's center.)
-    const i = els.indexOf(el);
+    const i = els.indexOf(slot);
     const next = els[i + 1], prev = els[i - 1];
     let to = -1;
-    if (next && left + el.offsetWidth > next.offsetLeft + next.offsetWidth / 2) to = i + 1;
+    if (next && left + slot.offsetWidth > next.offsetLeft + next.offsetWidth / 2) to = i + 1;
     else if (prev && left < prev.offsetLeft + prev.offsetWidth / 2) to = i - 1;
     if (to >= 0) {
-      onMove(path, to);
-      // The tab's slot moved in the DOM: re-anchor it under the pointer right away.
-      void tick().then(() => press && onPointerMove(e));
+      const before = tabs.join("\n");
+      onMove(path, to + (app.isPinned(path) ? 0 : pinnedTabs.length));
+      // The tab's slot moved in the DOM: re-anchor it under the pointer right away. Only if
+      // it did move, so a move that changed nothing can't repeat itself forever.
+      void tick().then(() => press && tabs.join("\n") !== before && onPointerMove(e));
     }
   }
 
@@ -96,43 +110,107 @@
     }, SLIDE_MS);
   }
 
+  // ---------- Tabs that don't fit ----------
+
+  let scroller: HTMLDivElement;
+  let allTabs = $state<HTMLButtonElement>();
+  let overflowing = $state(false);
+  let atStart = $state(true);
+  let atEnd = $state(true);
+
+  function measure() {
+    if (!scroller) return;
+    // The list button takes room itself: the tabs fit once they'd fit in that room too.
+    const room = scroller.clientWidth + (allTabs ? allTabs.offsetWidth + parseFloat(getComputedStyle(allTabs).marginLeft) : 0);
+    overflowing = scroller.scrollWidth > room + 1;
+    atStart = scroller.scrollLeft <= 1;
+    atEnd = scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 1;
+  }
+
+  $effect(() => {
+    const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  });
+
+  // A tab opened or switched to scrolls into view.
+  $effect(() => {
+    void tabs.length;
+    const path = active;
+    void tick().then(() => {
+      measure();
+      if (!path || dragPath) return;
+      const el = [...scroller.querySelectorAll<HTMLElement>(".tab")][restTabs.indexOf(path)];
+      el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  });
+
+  // The wheel scrolls the row sideways.
+  function onWheel(e: WheelEvent) {
+    if (!overflowing || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    scroller.scrollLeft += e.deltaY;
+  }
+
+  async function pickTab() {
+    const picked = await app.pick({
+      title: "Open tabs",
+      placeholder: "Search open tabs",
+      options: tabs.map((p) => ({ value: p, label: app.tabLabel(p), hint: p === active ? "Current" : undefined })),
+    });
+    if (picked) onOpen(picked);
+  }
+
   function onContextMenu(e: MouseEvent, path: string) {
     e.preventDefault();
     app.menuOpen = false;
-    app.ctx = { x: e.clientX, y: e.clientY, items: tabMenu(path, () => onClose(path)) };
+    app.ctx = { x: e.clientX, y: e.clientY, items: tabMenu(path, () => onClose(path), split) };
   }
 
   function onMouseDown(e: MouseEvent, path: string) {
     // Middle click closes the tab, like in browsers.
     if (e.button === 1) {
       e.preventDefault();
-      onClose(path);
+      if (!app.isPinned(path)) onClose(path);
     }
   }
 </script>
 
-<div class="tabs" role="tablist" data-tauri-drag-region>
-  {#each tabs as path (path)}
-    <div
-      class="tab"
-      class:active={path === active}
-      class:dragging={path === dragPath}
-      class:unsaved={app.unsaved.has(path)}
-      animate:flip={{ duration: path === dragPath ? 0 : SLIDE_MS, easing: cubicOut }}
-      role="tab"
-      tabindex="0"
-      aria-selected={path === active}
-      title={path.replace(/^ext:/, "")}
-      onpointerdown={(e) => onPointerDown(e, path)}
-      onclick={() => !suppressClick && onOpen(path)}
-      onkeydown={(e) => e.key === "Enter" && onOpen(path)}
-      onmousedown={(e) => onMouseDown(e, path)}
-      oncontextmenu={(e) => onContextMenu(e, path)}
-    >
-      {#if isExternal(path)}
-        <span class="outside" role="img" aria-label="Outside the vault"><ExternalLink size={13} strokeWidth={1.75} /></span>
-      {/if}
-      <span class="tab-name">{displayName(path)}</span>
+{#snippet tabEl(path: string)}
+  {@const icon = fileIcon(path)}
+  <div
+    class="tab"
+    class:active={path === active}
+    class:dragging={path === dragPath}
+    class:unsaved={app.unsaved.has(path)}
+    class:pinned={app.isPinned(path)}
+    role="tab"
+    tabindex="0"
+    aria-selected={path === active}
+    title={isDiskCopy(path) ? `${app.tabLabel(path)} (read-only)` : path.replace(/^ext:/, "")}
+    onpointerdown={(e) => onPointerDown(e, path)}
+    onclick={() => !suppressClick && onOpen(path)}
+    onkeydown={(e) => e.key === "Enter" && onOpen(path)}
+    onmousedown={(e) => onMouseDown(e, path)}
+    oncontextmenu={(e) => onContextMenu(e, path)}
+  >
+    <span class="kind" role="img" aria-label={icon.label}><icon.Icon size={14} strokeWidth={1.75} /></span>
+    <span class="tab-name">{app.tabLabel(path)}</span>
+    {#if app.isPinned(path)}
+      <!-- A pinned tab has no close button: its pin unpins it. -->
+      <button
+        class="tab-close"
+        aria-label={app.unsaved.has(path) ? "Unpin tab (unsaved changes)" : "Unpin tab"}
+        title="Unpin tab"
+        onclick={(e) => {
+          e.stopPropagation();
+          app.togglePin(path);
+        }}
+      >
+        <span class="dot"></span>
+        <span class="x"><Pin size={13} strokeWidth={1.75} /></span>
+      </button>
+    {:else}
       <button
         class="tab-close"
         aria-label={app.unsaved.has(path) ? "Close tab (unsaved changes)" : "Close tab"}
@@ -145,8 +223,40 @@
         <span class="dot"></span>
         <span class="x"><X size={14} strokeWidth={1.75} /></span>
       </button>
+    {/if}
+  </div>
+{/snippet}
+
+<div class="tabs" data-tauri-drag-region>
+  {#if pinnedTabs.length}
+    <!-- Pinned tabs stay put while the rest scroll. -->
+    <div class="group pins" role="tablist" aria-label="Pinned tabs" data-tauri-drag-region>
+      {#each pinnedTabs as path (path)}
+        <div class="slot" animate:flip={{ duration: path === dragPath ? 0 : SLIDE_MS, easing: cubicOut }}>{@render tabEl(path)}</div>
+      {/each}
     </div>
+    <span class="pin-sep" aria-hidden="true"></span>
+  {/if}
+  <div
+    class="group scroller"
+    class:fade-start={!atStart}
+    class:fade-end={!atEnd}
+    role="tablist"
+    data-tauri-drag-region
+    bind:this={scroller}
+    onscroll={measure}
+    onwheel={onWheel}
+  >
+  {#each restTabs as path (path)}
+    <div class="slot" animate:flip={{ duration: path === dragPath ? 0 : SLIDE_MS, easing: cubicOut }}>{@render tabEl(path)}</div>
   {/each}
+  </div>
+  {#if overflowing}
+    <button class="icon-btn all-tabs" bind:this={allTabs} aria-label="All tabs" title="All tabs" onclick={pickTab}>
+      <ChevronDown size={15} strokeWidth={1.75} />
+      <span>{tabs.length}</span>
+    </button>
+  {/if}
   <button class="icon-btn new-tab" aria-label={newTitle} title={newTitle} onclick={onNew}>
     <Plus size={16} strokeWidth={1.75} />
   </button>
@@ -156,11 +266,54 @@
   .tabs {
     display: flex;
     align-items: flex-end;
-    gap: var(--gap-1);
     flex: 1;
     min-width: 0;
     padding-left: var(--gap-2);
-    overflow: hidden;
+  }
+  .pins {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--gap-1);
+    flex: none;
+    margin-bottom: -1px;
+    padding-bottom: 1px;
+  }
+  .pin-sep {
+    align-self: center;
+    flex: none;
+    width: 1px;
+    height: 16px;
+    margin: 0 var(--gap-2) 0 var(--gap-1);
+    background: var(--border-strong);
+  }
+  .slot {
+    display: flex;
+    flex: none;
+  }
+  .scroller {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--gap-1);
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    /* Room for the active tab, which reaches 1px below the strip. */
+    margin-bottom: -1px;
+    padding-bottom: 1px;
+  }
+  .scroller::-webkit-scrollbar {
+    display: none;
+  }
+  /* Tabs hidden past an edge fade out there. */
+  .scroller.fade-start {
+    mask-image: linear-gradient(to right, transparent, #000 24px);
+  }
+  .scroller.fade-end {
+    mask-image: linear-gradient(to left, transparent, #000 24px);
+  }
+  .scroller.fade-start.fade-end {
+    mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
   }
 
   .tab {
@@ -168,7 +321,9 @@
     align-items: center;
     gap: var(--gap-2);
     height: 28px;
-    min-width: 0;
+    flex: none;
+    /* Names stay readable however many tabs are open; the row scrolls instead. */
+    min-width: 96px;
     max-width: 200px;
     padding: 0 var(--gap-1) 0 var(--gap-3);
     border: 1px solid transparent;
@@ -199,10 +354,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .outside {
+  .kind {
     display: inline-flex;
     flex: none;
     color: var(--text-3);
+    transition: color var(--dur);
+  }
+  .tab:hover .kind,
+  .tab.active .kind {
+    color: var(--text-1);
   }
   .tab-close {
     display: inline-flex;
@@ -216,7 +376,8 @@
     opacity: 0;
   }
   .tab:hover .tab-close,
-  .tab.active .tab-close {
+  .tab.active .tab-close,
+  .tab.pinned .tab-close {
     opacity: 1;
   }
   .tab-close:hover {
@@ -246,6 +407,17 @@
 
   .new-tab {
     align-self: center;
+    flex: none;
     margin-left: var(--gap-1);
+  }
+  .all-tabs {
+    align-self: center;
+    flex: none;
+    width: auto;
+    gap: 2px;
+    padding: 0 6px;
+    margin-left: var(--gap-1);
+    font-size: var(--fs-small, 12px);
+    color: var(--text-2);
   }
 </style>
