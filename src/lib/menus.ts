@@ -82,7 +82,7 @@ import {
   Languages,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
-import { isCode, INDENT_SIZES, type Indent } from "./codefile";
+import { isCode, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
 import { ENCODING_CHOICES, EOL_CHOICES, EOL_LABELS, encodingLabel, sameEncoding, type FileFormat } from "./fileformat";
 import { hotkeys } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
@@ -684,6 +684,18 @@ export function editorMenu(
         view.focus();
       },
     },
+    ...(code
+      ? [
+          "sep" as const,
+          {
+            label: "Trim trailing whitespace",
+            icon: Eraser,
+            disabled: trimTrailing(view.state).length === 0,
+            shortcut: hotkeys.key("trimWhitespace") || undefined,
+            action: () => app.trimWhitespace(view),
+          },
+        ]
+      : []),
   ];
 }
 

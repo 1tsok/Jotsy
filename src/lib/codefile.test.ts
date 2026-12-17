@@ -5,7 +5,7 @@ import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { redo, undo } from "@codemirror/commands";
 import { getIndentUnit, indentUnit, language } from "@codemirror/language";
 import { createState } from "./editor";
-import { chooseIndent, detectIndent, indentIn, isCode, refreshIndent, refreshWhitespace, reindent } from "./codefile";
+import { chooseIndent, detectIndent, indentIn, isCode, refreshIndent, refreshWhitespace, reindent, trimTrailing } from "./codefile";
 import { api, fileKind } from "./api";
 import { app } from "./app.svelte";
 import { editorMenu } from "./menus";
@@ -38,7 +38,7 @@ describe("a code file", () => {
     view.dispatch({ selection: { anchor: 6 } });
     for (const k of ["b", "i", "e", "d"]) expect(ctrl(k)).toBe(true);
     expect(view.state.doc.toString()).toBe(JSON_TEXT);
-    expect(labels()).toEqual(["Cut", "Copy", "Paste", "Paste as plain text", "Select all"]);
+    expect(labels()).toEqual(["Cut", "Copy", "Paste", "Paste as plain text", "Select all", "-", "Trim trailing whitespace"]);
   });
 
   it("indents the way the file does", () => {
@@ -111,6 +111,34 @@ describe("a code file", () => {
       redo(view);
       expect(view.state.doc.toString()).toBe("a {\n\tb\n}\n");
       expect(indentIn(view.state)).toEqual(tabs);
+    });
+  });
+
+  describe("trailing whitespace", () => {
+    const TEXT = "a = 1  \n\tb\t\n   \nc\n";
+    const trimmed = (keep = false) => view.state.update({ changes: trimTrailing(view.state, keep) }).state.doc.toString();
+
+    it("trims line ends, but not the cursor's line when asked to keep it", () => {
+      open("a.py", TEXT);
+      expect(trimmed()).toBe("a = 1\n\tb\n\nc\n");
+      view.dispatch({ selection: { anchor: 6 } });
+      expect(trimmed(true)).toBe("a = 1  \n\tb\n\nc\n");
+    });
+
+    it("leaves notes alone, where two spaces end a line", () => {
+      open("a.md", "line  \nnext\n");
+      expect(trimTrailing(view.state)).toEqual([]);
+    });
+
+    it("trims from the menu in one undo step, and has nothing to trim after", () => {
+      open("a.py", TEXT);
+      const item = () => editorMenu(view).find((i) => i !== "sep" && i.label === "Trim trailing whitespace") as { disabled?: boolean; action: () => void };
+      expect(item().disabled).toBe(false);
+      item().action();
+      expect(view.state.doc.toString()).toBe("a = 1\n\tb\n\nc\n");
+      expect(item().disabled).toBe(true);
+      undo(view);
+      expect(view.state.doc.toString()).toBe(TEXT);
     });
   });
 

@@ -122,6 +122,26 @@ export function reindent(state: EditorState, to: Indent): ChangeSpec[] {
   return changes;
 }
 
+// ---------- Trailing whitespace ----------
+
+/**
+ * Removes spaces and tabs at line ends in a code file; nothing for a note, where two trailing
+ * spaces are a line break. With `keepCursorLines` the lines a cursor is on are left, so a
+ * space just typed before the next word survives.
+ */
+export function trimTrailing(state: EditorState, keepCursorLines = false): ChangeSpec[] {
+  if (!isCode(state)) return [];
+  const keep = new Set(keepCursorLines ? state.selection.ranges.map((r) => state.doc.lineAt(r.head).number) : []);
+  const changes: ChangeSpec[] = [];
+  for (let n = 1; n <= state.doc.lines; n++) {
+    if (keep.has(n)) continue;
+    const line = state.doc.line(n);
+    const end = /[ \t]+$/.exec(line.text);
+    if (end) changes.push({ from: line.from + end.index, to: line.to });
+  }
+  return changes;
+}
+
 // ---------- Whitespace ----------
 
 /** Which whitespace code files show: none, only spaces and tabs at line ends, or all of it. */

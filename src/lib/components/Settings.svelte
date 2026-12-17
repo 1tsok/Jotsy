@@ -152,6 +152,19 @@
             {/each}
           </div>
         </div>
+        <div class="field">
+          <div class="text">
+            <span>Trim trailing whitespace</span>
+            <span class="hint">In code files, on {hotkeys.key("save") || "Save now"} and when you leave the file. The line you're typing on keeps its spaces until you leave it.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Trim trailing whitespace">
+            {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
+              <button role="radio" aria-checked={app.trimOnSave === o.on} class:on={app.trimOnSave === o.on} onclick={() => app.setTrimOnSave(o.on)}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
       {:else if section === "appearance"}
         <div class="field">
           <span class="text">Theme</span>

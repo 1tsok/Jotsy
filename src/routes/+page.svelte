@@ -86,6 +86,7 @@
     toggleSidebar: () => (app.sidebarOpen = !app.sidebarOpen),
     settings: () => (app.settingsOpen = true),
     whitespace: () => app.toggleWhitespace(),
+    trimWhitespace: () => app.trimWhitespace(),
   };
 
   function stepTab(step: number) {

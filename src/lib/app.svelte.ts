@@ -32,6 +32,7 @@ import {
   refreshIndent,
   refreshWhitespace,
   reindent,
+  trimTrailing,
   setIndentDefaults,
   setWhitespace,
   INDENT_SIZES,
@@ -83,6 +84,7 @@ interface Session {
 const SESSION_KEY = "jotsy.session";
 const INDENT_KEY = "jotsy.indent";
 const WHITESPACE_KEY = "jotsy.whitespace";
+const TRIM_KEY = "jotsy.trimTrailing";
 /** The setting the hotkey goes back to after showing all whitespace. */
 const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
 
@@ -168,6 +170,8 @@ class AppStore {
   indentDefaults = $state(loadIndentDefaults());
   /** Which whitespace code files show (Settings → Editor, or the hotkey). */
   whitespace = $state(loadWhitespace());
+  /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
+  trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
   done = $state({ done: 0, total: 0 });
 
   // Overlays
@@ -204,6 +208,11 @@ class AppStore {
     setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("focus", () => this.reloadFromDisk());
+    // Off to another window: the user may come back to the line, so it keeps its spaces.
+    window.addEventListener("blur", () => {
+      this.autoTrim(this.view, true);
+      this.autoTrim(this.splitView, true);
+    });
     void this.checkForUpdate();
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
@@ -879,6 +888,8 @@ class AppStore {
 
   /** Ctrl+S: writes pending edits now and retries any that failed. Autosave does the rest. */
   async saveNow() {
+    this.autoTrim(this.view, true);
+    this.autoTrim(this.splitView, true);
     await this.flush();
     this.updateSaveStatus();
   }
@@ -968,7 +979,10 @@ class AppStore {
 
   private activate(path: string) {
     // Keep the outgoing tab's latest state (undo history, cursor) before switching.
-    if (this.active !== path) this.storeActive();
+    if (this.active !== path) {
+      this.autoTrim(this.view);
+      this.storeActive();
+    }
     this.active = path;
     this.selectInTree(path);
     const st = this.docs.get(path)!.state;
@@ -998,6 +1012,7 @@ class AppStore {
   }
 
   async close(path: string, opts: { save?: boolean } = {}) {
+    if (opts.save !== false && this.active === path) this.autoTrim(this.view);
     if (opts.save !== false) await this.flushOne(path);
     if (this.active === path) this.storeActive();
     const i = this.tabs.indexOf(path);
@@ -1448,6 +1463,28 @@ class AppStore {
     if (this.splitView && this.splitPath === this.active && indentIn(this.splitView.state)) {
       this.splitView.dispatch({ effects: chooseIndent(indent) });
     }
+    view.focus();
+  }
+
+  // ---------- Trailing whitespace ----------
+
+  setTrimOnSave(on: boolean) {
+    this.trimOnSave = on;
+    localStorage.setItem(TRIM_KEY, String(on));
+  }
+
+  /** Trims the code file in `view` if the setting is on; `keepCursorLines` while the user may go on typing. */
+  private autoTrim(view: EditorView | null, keepCursorLines = false) {
+    if (!this.trimOnSave || !view) return;
+    const changes = trimTrailing(view.state, keepCursorLines);
+    if (changes.length) view.dispatch({ changes, userEvent: "delete.trim" });
+  }
+
+  /** The menu item and hotkey: trims every line of the code file in `view`, setting or not. */
+  trimWhitespace(view = this.view) {
+    if (!view) return;
+    const changes = trimTrailing(view.state);
+    if (changes.length) view.dispatch({ changes, userEvent: "delete.trim" });
     view.focus();
   }
 

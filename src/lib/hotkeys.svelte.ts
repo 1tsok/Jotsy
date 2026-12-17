@@ -28,6 +28,7 @@ const defs = {
   toggleSidebar: { label: "Show or hide the sidebar", key: "Ctrl+\\" },
   settings: { label: "Settings", key: "Ctrl+," },
   whitespace: { label: "Show all whitespace in code, or go back", key: "Ctrl+Shift+8" },
+  trimWhitespace: { label: "Trim trailing whitespace in code", key: "" },
 } satisfies Record<string, HotkeyCommand>;
 
 export type CommandId = keyof typeof defs;
