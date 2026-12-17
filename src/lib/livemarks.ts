@@ -98,6 +98,31 @@ function guideLine(level: number): Decoration {
   return deco;
 }
 
+/** Whether `pos` is inside a list item, by the Markdown parser. */
+function inListItem(tree: ReturnType<typeof syntaxTree>, pos: number): boolean {
+  for (let n: ReturnType<typeof syntaxTree>["topNode"] | null = tree.resolveInner(pos, 1); n; n = n.parent) {
+    if (n.name === "ListItem") return true;
+  }
+  return false;
+}
+
+const hangCache = new Map<number, Decoration>();
+/**
+ * Line decoration for a hanging indent of `px`: wrapped lines start that far in, the first
+ * line where it always did. Tab stops count from the padded edge, so tabs keep their width.
+ */
+function hangLine(px: number): Decoration {
+  let deco = hangCache.get(px);
+  if (!deco) {
+    deco = Decoration.line({ attributes: { style: `padding-left:${px}px;text-indent:-${px}px` } });
+    hangCache.set(px, deco);
+  }
+  return deco;
+}
+
+/** A numbered item's "1. ", as wide as a bullet. */
+const numberMark = Decoration.mark({ class: "cm-number-mark" });
+
 class BulletWidget extends WidgetType {
   eq() {
     return true;
@@ -678,14 +703,19 @@ function build(state: EditorState): Built {
   const openFences: Range<Decoration>[] = [];
   const closeFences: Range<Decoration>[] = [];
   /** A bullet or checkbox in place of [from, to): always shown, the cursor never inside it. */
+  // Lines starting with a list marker (after their indentation): their wrapped lines hang
+  // under the item's text.
+  const itemLines = new Set<number>();
   const listMarker = (deco: Decoration, from: number, to: number) => {
     out.push(deco.range(from, to));
     atomic.push(atomicMark.range(from, to));
     const line = doc.lineAt(from);
     // Indentation before the marker counts too: a click left of a bullet lands after it.
     const start = /^[\t ]*$/.test(doc.sliceString(line.from, from)) ? line.from : from;
+    if (start === line.from) itemLines.add(line.from);
     lists.push(atomicMark.range(start, to));
   };
+  const quoteLines = new Set<number>();
 
   // Lines being edited: touched by a selection range while focused.
   const active = new Set<number>();
@@ -815,6 +845,11 @@ function build(state: EditorState): Built {
           // The bullet takes the space after "-" too, so its width matches a checkbox.
           const end = next.startsWith(" ") ? node.to + 1 : node.to;
           listMarker(bullet, node.from, end);
+        } else if (/^\d+[.)]$/.test(mark) && next.startsWith(" ")) {
+          // "1. " is as wide as a bullet, so numbered items' text lines up with the rest.
+          out.push(numberMark.range(node.from, node.to + 1));
+          const line = doc.lineAt(node.from);
+          if (/^[\t ]*$/.test(doc.sliceString(line.from, node.from))) itemLines.add(line.from);
         }
         return;
       }
@@ -834,6 +869,7 @@ function build(state: EditorState): Built {
         const inCallout = calloutLines.has(line.from);
         const end = doc.sliceString(node.to, node.to + 1) === " " ? node.to + 1 : node.to;
         if (!inCallout) out.push(Decoration.line({ class: "cm-quote-line" }).range(line.from));
+        quoteLines.add(line.from);
         hideMark(node.from, end, false);
       }
     },
@@ -848,7 +884,11 @@ function build(state: EditorState): Built {
     const levels: number[] = [];
     for (let n = a; n <= b; n++) {
       const line = doc.line(n);
-      levels.push(inside(noInline, line.from) ? 0 : indentLevel(line.text));
+      let level = inside(noInline, line.from) ? 0 : indentLevel(line.text);
+      // An item's own continuation line (Shift+Enter) is indented to sit under the item's
+      // text, not nested under it: no guide for that last level.
+      if (level > 0 && !itemLines.has(line.from) && inListItem(tree, line.from + line.text.search(/\S/))) level--;
+      levels.push(level);
     }
     // Nearest non-blank level above and below each line, in one pass each way.
     const prevLevel: number[] = [];
@@ -863,9 +903,18 @@ function build(state: EditorState): Built {
     }
     for (let n = a; n <= b; n++) {
       let level = levels[n - a];
+      const line = doc.line(n);
+      // Wrapped lines hang under the text: past the indentation and the item's marker.
+      // Only for tab indentation, whose width is known (spaces depend on the font).
+      if (level >= 0 && !quoteLines.has(line.from) && !inside(noInline, line.from)) {
+        const tabs = line.text.match(/^\t*/)![0].length;
+        const spaces = /^\t*[ ]/.test(line.text);
+        const px = spaces ? 0 : tabs * INDENT_PX + (itemLines.has(line.from) ? INDENT_PX : 0);
+        if (px > 0) out.push(hangLine(px).range(line.from));
+      }
       // A blank line between nested lines keeps the guides running through it.
       if (level < 0) level = Math.min(prevLevel[n - a], nextLevel[n - a]);
-      if (level > 0) out.push(guideLine(level).range(doc.line(n).from));
+      if (level > 0) out.push(guideLine(level).range(line.from));
     }
   }
 
