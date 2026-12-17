@@ -140,12 +140,19 @@ describe("a code file", () => {
       expect(refreshWhitespace(view.state)).toBeNull();
     });
 
-    it("toggles back to the mode last shown", () => {
-      app.setWhitespace("trailing");
+    it("shows all of it with the hotkey, then goes back to the setting", () => {
+      for (const setting of ["off", "trailing"] as const) {
+        app.setWhitespace(setting);
+        app.toggleWhitespace();
+        expect(app.whitespace).toBe("all");
+        app.toggleWhitespace();
+        expect(app.whitespace).toBe(setting);
+      }
+      app.setWhitespace("all");
       app.toggleWhitespace();
       expect(app.whitespace).toBe("off");
       app.toggleWhitespace();
-      expect(app.whitespace).toBe("trailing");
+      expect(app.whitespace).toBe("all");
     });
   });
 

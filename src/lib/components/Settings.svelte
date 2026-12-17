@@ -141,7 +141,7 @@
             <span>Show whitespace</span>
             <span class="hint">
               In code files: dots for spaces, arrows for tabs. Trailing marks only spaces at line ends.
-              {#if hotkeys.key("whitespace")}Toggle with {hotkeys.key("whitespace")}.{/if}
+              {#if hotkeys.key("whitespace")}{hotkeys.key("whitespace")} shows all of it, and back.{/if}
             </span>
           </div>
           <div class="seg" role="radiogroup" aria-label="Show whitespace">

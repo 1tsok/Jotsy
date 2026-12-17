@@ -27,7 +27,7 @@ const defs = {
   focusTree: { label: "Go to the files tree", key: "Ctrl+Shift+E" },
   toggleSidebar: { label: "Show or hide the sidebar", key: "Ctrl+\\" },
   settings: { label: "Settings", key: "Ctrl+," },
-  whitespace: { label: "Show or hide whitespace in code", key: "Ctrl+Shift+8" },
+  whitespace: { label: "Show all whitespace in code, or go back", key: "Ctrl+Shift+8" },
 } satisfies Record<string, HotkeyCommand>;
 
 export type CommandId = keyof typeof defs;

@@ -83,8 +83,8 @@ interface Session {
 const SESSION_KEY = "jotsy.session";
 const INDENT_KEY = "jotsy.indent";
 const WHITESPACE_KEY = "jotsy.whitespace";
-/** The mode the hotkey turns whitespace back on to. */
-const WHITESPACE_SHOWN_KEY = "jotsy.whitespaceShown";
+/** The setting the hotkey goes back to after showing all whitespace. */
+const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
 
 const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "all";
 
@@ -1413,18 +1413,27 @@ class AppStore {
     for (const [path, st] of this.splitStates) this.splitStates.set(path, update(st));
   }
 
-  setWhitespace(w: Whitespace) {
+  /** Sets what code files show; picked in Settings unless `fromHotkey`. */
+  setWhitespace(w: Whitespace, fromHotkey = false) {
     this.whitespace = w;
     localStorage.setItem(WHITESPACE_KEY, w);
-    if (w !== "off") localStorage.setItem(WHITESPACE_SHOWN_KEY, w);
+    if (!fromHotkey) localStorage.removeItem(WHITESPACE_BACK_KEY);
     setWhitespace(w);
     this.updateEditors(refreshWhitespace);
   }
 
-  /** The hotkey: hides whitespace, or shows it again the way it was last shown. */
+  /**
+   * The hotkey: shows all whitespace, and the next press goes back to the setting. Always all,
+   * so a press shows something even where Trailing would mark nothing.
+   */
   toggleWhitespace() {
-    const shown = localStorage.getItem(WHITESPACE_SHOWN_KEY);
-    this.setWhitespace(this.whitespace !== "off" ? "off" : isWhitespace(shown) && shown !== "off" ? shown : "all");
+    if (this.whitespace !== "all") {
+      localStorage.setItem(WHITESPACE_BACK_KEY, this.whitespace);
+      this.setWhitespace("all", true);
+    } else {
+      const back = localStorage.getItem(WHITESPACE_BACK_KEY);
+      this.setWhitespace(isWhitespace(back) && back !== "all" ? back : "off", true);
+    }
   }
 
   /**
