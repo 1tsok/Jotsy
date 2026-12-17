@@ -11,6 +11,7 @@ const defs = {
   newFolder: { label: "New folder in the selected folder", key: "Ctrl+Shift+N" },
   newTab: { label: "New tab (note in the vault root)", key: "Ctrl+T" },
   closeTab: { label: "Close tab", key: "Ctrl+W" },
+  reopenTab: { label: "Reopen closed tab", key: "Ctrl+Shift+T" },
   nextTab: { label: "Next tab", key: "Ctrl+Tab" },
   prevTab: { label: "Previous tab", key: "Ctrl+Shift+Tab" },
   openFile: { label: "Open file…", key: "Ctrl+O" },

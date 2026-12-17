@@ -82,6 +82,7 @@
           onMove={(p, i) => app.moveSplitTab(p, i)}
           onNew={() => app.newNote("", { toRight: true })}
           newTitle="New note on the right"
+          split
         />
         {@render winctl()}
       </div>

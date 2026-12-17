@@ -94,6 +94,8 @@ import {
   ArrowDownAZ,
   ArrowUpZA,
   X,
+  SquareX,
+  CopyX,
   Space,
   ArrowRightToLine,
   Ruler,
@@ -429,7 +431,7 @@ export function fileMenu(path: string): MenuEntry[] {
 }
 
 /** Menu for a tab. The only one a file outside the vault has, as the tree doesn't show it. */
-export function tabMenu(path: string, close: () => void): MenuEntry[] {
+export function tabMenu(path: string, close: () => void, split = false): MenuEntry[] {
   // The saved text "Compare with disk" shows: nothing to do with it but close it.
   if (isDiskCopy(path)) return [{ label: "Close", icon: X, action: close }];
   const unsaved: MenuEntry[] = app.unsaved.has(path)
@@ -454,6 +456,11 @@ export function tabMenu(path: string, close: () => void): MenuEntry[] {
     "sep",
     // The hotkey closes the main pane's active tab, whichever tab was clicked, but not a pinned one.
     { label: "Close", icon: X, shortcut: path === app.active && !pinned ? hotkeys.key("closeTab") : undefined, action: close },
+    // Pinned tabs stay open whichever of these is used.
+    { label: "Close others", icon: SquareX, action: () => void app.closeTabs(path, "others", split) },
+    { label: "Close to the right", icon: ArrowRightToLine, action: () => void app.closeTabs(path, "right", split) },
+    { label: "Close saved", icon: CircleCheck, action: () => void app.closeTabs(path, "saved", split) },
+    { label: "Close all", icon: CopyX, action: () => void app.closeTabs(path, "all", split) },
   ];
 }
 

@@ -62,6 +62,8 @@ export type SaveStatus = "saved" | "saving" | "error";
 
 const SAVE_DELAY_MS = 500;
 const DISK_PREFIX = "disk:";
+/** How many closed tabs Ctrl+Shift+T can bring back. */
+const MAX_CLOSED_TABS = 20;
 /** A read-only copy of a file as it is on disk, for "Compare with disk"; not a file of its own. */
 export const isDiskCopy = (path: string | null | undefined) => !!path?.startsWith(DISK_PREFIX);
 const fileName = (abs: string) => abs.split(/[\\/]/).pop() ?? abs;
@@ -1582,6 +1584,9 @@ class AppStore {
       this.dropDoc(path);
       this.pinned.delete(path);
     }
+    if (!isDiskCopy(path)) {
+      this.closedTabs = [...this.closedTabs.filter((p) => p !== path), path].slice(-MAX_CLOSED_TABS);
+    }
     if (this.diff?.a === path) this.endDiff();
     if (this.active === path) {
       const next = this.tabs[Math.min(i, this.tabs.length - 1)];
@@ -1652,6 +1657,42 @@ class AppStore {
   /** Ctrl+W: closes the main pane's active tab, unless it's pinned. */
   closeActiveTab() {
     if (this.active && !this.pinned.has(this.active)) void this.close(this.active);
+  }
+
+  // ---------- Closing several tabs ----------
+
+  /**
+   * Closes a pane's tabs that `which` picks, around `path` (the tab whose menu was used).
+   * Pinned tabs stay. Stops if an unsaved file's question is cancelled.
+   */
+  async closeTabs(path: string, which: "others" | "right" | "saved" | "all", split = false) {
+    const list = split ? this.splitTabs : this.tabs;
+    const at = list.indexOf(path);
+    const picked = list.filter((p, i) => {
+      if (this.pinned.has(p)) return false;
+      if (which === "others") return p !== path;
+      if (which === "right") return i > at;
+      if (which === "saved") return !this.unsaved.has(p);
+      return true;
+    });
+    // The tab the menu was used on stays in front, if it stays.
+    if (!split && which !== "all" && this.active !== path && !picked.includes(path) && this.tabs.includes(path)) await this.open(path);
+    for (const p of picked) {
+      const ok = split ? await this.closeSplitTab(p) : await this.close(p);
+      if (!ok) return;
+    }
+  }
+
+  /** Main pane tabs closed lately, newest last, for Ctrl+Shift+T. */
+  private closedTabs: string[] = [];
+
+  /** Ctrl+Shift+T: opens the main pane's most recently closed tab again. */
+  async reopenClosed() {
+    while (this.closedTabs.length) {
+      const p = this.closedTabs.pop()!;
+      if (this.tabs.includes(p)) continue;
+      if (await this.open(p, { newTab: true })) return;
+    }
   }
 
   /** A note that can't be opened any more (deleted, moved outside Jotsy) drops out of history. */

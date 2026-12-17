@@ -6,7 +6,7 @@
   import { flip } from "svelte/animate";
   import { cubicOut } from "svelte/easing";
   import { ChevronDown, Pin, Plus, X } from "@lucide/svelte";
-  import { tabIcon } from "$lib/tabicons";
+  import { fileIcon } from "$lib/fileicons";
   import { app, isDiskCopy } from "$lib/app.svelte";
   import { tabMenu } from "$lib/menus";
 
@@ -18,6 +18,7 @@
     onMove,
     onNew,
     newTitle = "New tab",
+    split = false,
   }: {
     tabs: string[];
     active: string | null;
@@ -26,6 +27,8 @@
     onMove: (path: string, toIndex: number) => void;
     onNew: () => void;
     newTitle?: string;
+    /** The split pane's tabs, for the tab menu's "Close others" and the like. */
+    split?: boolean;
   } = $props();
 
   // Pinned tabs come first in `tabs` and sit apart; dragging stays within a group.
@@ -161,7 +164,7 @@
   function onContextMenu(e: MouseEvent, path: string) {
     e.preventDefault();
     app.menuOpen = false;
-    app.ctx = { x: e.clientX, y: e.clientY, items: tabMenu(path, () => onClose(path)) };
+    app.ctx = { x: e.clientX, y: e.clientY, items: tabMenu(path, () => onClose(path), split) };
   }
 
   function onMouseDown(e: MouseEvent, path: string) {
@@ -174,7 +177,7 @@
 </script>
 
 {#snippet tabEl(path: string)}
-  {@const icon = tabIcon(path)}
+  {@const icon = fileIcon(path)}
   <div
     class="tab"
     class:active={path === active}
