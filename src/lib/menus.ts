@@ -3,6 +3,8 @@
 import type { Command, EditorView } from "@codemirror/view";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { selectAll, toggleComment } from "@codemirror/commands";
+import type { StateCommand } from "@codemirror/state";
+import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLinesAsc, sortLinesDesc } from "./lines";
 import {
   Check,
   Clapperboard,
@@ -37,6 +39,13 @@ import {
   Code,
   MessageSquare,
   Eraser,
+  CopyMinus,
+  ListX,
+  Merge,
+  Rows3,
+  CaseSensitive,
+  CaseUpper,
+  CaseLower,
   MessageSquareCode,
   Braces,
   Minimize2,
@@ -91,7 +100,7 @@ import {
 import { app } from "./app.svelte";
 import { isCode, isJson, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
 import { ENCODING_CHOICES, EOL_CHOICES, EOL_LABELS, encodingLabel, sameEncoding, type FileFormat } from "./fileformat";
-import { hotkeys } from "./hotkeys.svelte";
+import { hotkeys, type CommandId } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
 import { newImageStem } from "./attachments";
 import { HIGHLIGHT_COLORS } from "./highlights";
@@ -720,6 +729,26 @@ export function editorMenu(
               view.focus();
             },
           },
+          {
+            label: "Lines",
+            icon: Rows3,
+            submenu: [
+              lineItem(view, "Sort lines A→Z", ArrowDownAZ, sortLinesAsc, "sortLines"),
+              lineItem(view, "Sort lines Z→A", ArrowUpZA, sortLinesDesc, "sortLinesDesc"),
+              lineItem(view, "Remove duplicate lines", CopyMinus, removeDuplicateLines, "removeDuplicateLines"),
+              lineItem(view, "Remove empty lines", ListX, removeEmptyLines, "removeEmptyLines"),
+              lineItem(view, "Join lines", Merge, joinLines, "joinLines"),
+            ],
+          },
+          {
+            label: "Case",
+            icon: CaseSensitive,
+            submenu: [
+              lineItem(view, "UPPERCASE", CaseUpper, changeCase("upper"), "upperCase"),
+              lineItem(view, "lowercase", CaseLower, changeCase("lower"), "lowerCase"),
+              lineItem(view, "Title Case", Type, changeCase("title"), "titleCase"),
+            ],
+          },
           { label: "Go to line…", icon: ListOrdered, shortcut: hotkeys.key("goToLine") || undefined, action: () => app.askGoToLine() },
           ...(isJson(view.state)
             ? [
@@ -731,6 +760,19 @@ export function editorMenu(
         ]
       : []),
   ];
+}
+
+/** A Lines or Case item: runs `command` in the editor, shown with its hotkey. */
+function lineItem(view: EditorView, label: string, icon: MenuItem["icon"], command: StateCommand, id: CommandId): MenuItem {
+  return {
+    label,
+    icon,
+    shortcut: hotkeys.key(id) || undefined,
+    action: () => {
+      command(view);
+      view.focus();
+    },
+  };
 }
 
 /** Moves the cursor to the right-clicked spot unless it's inside the current selection. */
