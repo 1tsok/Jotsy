@@ -3,10 +3,8 @@
 // dropped on a note are left to the editor, which stores them as attachments. Nothing else
 // may reach the webview: by default it would leave Jotsy to show the dropped file.
 
-import { api, type DropResult } from "./api";
+import { api, isNoteFile, type DropResult } from "./api";
 import { isStorableImage } from "./attachments";
-
-const isNoteFile = (f: File) => /\.(md|markdown|txt)$/i.test(f.name);
 
 /** Whether a drag may hold notes. Until the drop only file types show, not names. */
 const mayHaveNotes = (dt: DataTransfer) => [...dt.items].some((i) => !i.type || i.type.startsWith("text/"));
@@ -48,7 +46,7 @@ export function watchFileDrops(hooks: FileDropHooks): () => void {
     const files = [...e.dataTransfer!.files];
     const ok = hooks.canDrop();
     if (!ok || !files.some(isStorableImage)) e.preventDefault();
-    const notes = files.filter(isNoteFile);
+    const notes = files.filter((f) => isNoteFile(f.name));
     if (ok && notes.length) api.droppedNotes(notes, hooks.dirAt(e.target as Element)).then(hooks.open).catch(hooks.onError);
   };
 

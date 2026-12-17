@@ -26,6 +26,8 @@ export interface ContextMenuState {
   x: number;
   y: number;
   items: MenuEntry[];
+  /** Opens upward from `y`, e.g. from the status bar. */
+  above?: boolean;
 }
 
 export interface PickOption {

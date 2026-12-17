@@ -1,12 +1,13 @@
 // Global app state (Svelte 5 runes). One instance per window, imported by components.
 
 import { tick } from "svelte";
-import { EditorState, type Transaction } from "@codemirror/state";
+import { EditorState, Transaction, type StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   api,
   parentDir,
   displayName,
+  isNoteFile,
   baseName,
   isExternal,
   isTauri,
@@ -15,7 +16,7 @@ import {
   type SearchHit,
   type DropResult,
 } from "./api";
-import { createState, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
+import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
 import { syncFocus, setCalloutMenu } from "./livemarks";
 import { loadAttachments } from "./attachments";
@@ -24,6 +25,23 @@ import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
 import { isNewer, type Release } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
+import { encodingLabel, REOPEN_CHOICES, sameEncoding, type FileFormat } from "./fileformat";
+import {
+  chooseIndent,
+  indentIn,
+  refreshIndent,
+  cleanUp,
+  refreshWhitespace,
+  reindent,
+  trimTrailing,
+  setIndentDefaults,
+  setWhitespace,
+  INDENT_SIZES,
+  type Indent,
+  type IndentDefaults,
+  type FinalNewline,
+  type Whitespace,
+} from "./codefile";
 
 export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
@@ -66,6 +84,38 @@ interface Session {
 }
 
 const SESSION_KEY = "jotsy.session";
+const INDENT_KEY = "jotsy.indent";
+const WHITESPACE_KEY = "jotsy.whitespace";
+const TRIM_KEY = "jotsy.trimTrailing";
+const FINAL_NEWLINE_KEY = "jotsy.finalNewline";
+const FINAL_NEWLINES: FinalNewline[] = ["off", "add", "one"];
+/** The setting the hotkey goes back to after showing all whitespace. */
+const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
+
+const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "all";
+
+/** The saved whitespace setting, handed to the editor before any file opens. */
+function loadWhitespace(): Whitespace {
+  const saved = localStorage.getItem(WHITESPACE_KEY);
+  const w = isWhitespace(saved) ? saved : "off";
+  setWhitespace(w);
+  return w;
+}
+
+/** The saved indent defaults for code files, handed to the editor before any file opens. */
+function loadIndentDefaults(): IndentDefaults {
+  let d: IndentDefaults = { tabs: false, size: 4, detect: true };
+  try {
+    const saved = JSON.parse(localStorage.getItem(INDENT_KEY) ?? "{}");
+    d = {
+      tabs: saved.tabs === true,
+      size: INDENT_SIZES.includes(saved.size) ? saved.size : 4,
+      detect: saved.detect !== false,
+    };
+  } catch {}
+  setIndentDefaults(d);
+  return d;
+}
 /** Also read in app.html, before the first paint. */
 const ACCENT_KEY = "jotsy.accent";
 
@@ -116,6 +166,20 @@ class AppStore {
   // Editor status
   saveStatus = $state<SaveStatus>("saved");
   cursor = $state({ line: 1, col: 1 });
+  /** The active code file's indent, for the status bar; null for a note. */
+  indent = $state<Indent | null>(null);
+  /** How the active code file is stored (encoding, line endings); null for a note or while loading. */
+  format = $state<FileFormat | null>(null);
+  /** What code files indent with unless they say otherwise (Settings → Editor). */
+  indentDefaults = $state(loadIndentDefaults());
+  /** Which whitespace code files show (Settings → Editor, or the hotkey). */
+  whitespace = $state(loadWhitespace());
+  /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
+  trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
+  /** How code files end, seen to at the same moments as trimming (Settings → Editor). */
+  finalNewline = $state<FinalNewline>(
+    FINAL_NEWLINES.find((m) => m === localStorage.getItem(FINAL_NEWLINE_KEY)) ?? "off",
+  );
   done = $state({ done: 0, total: 0 });
 
   // Overlays
@@ -152,6 +216,11 @@ class AppStore {
     setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("focus", () => this.reloadFromDisk());
+    // Off to another window: the user may come back to the line, so it keeps its spaces.
+    window.addEventListener("blur", () => {
+      this.autoTrim(this.view, true);
+      this.autoTrim(this.splitView, true);
+    });
     void this.checkForUpdate();
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
@@ -166,6 +235,8 @@ class AppStore {
       return;
     }
     await this.restoreSession();
+    await api.onLaunched(() => void this.openLaunched()).catch((e) => this.fail(e));
+    await this.openLaunched();
     void api.keepOutside([...this.tabs, ...this.splitTabs].filter(isExternal)).catch(() => {});
     this.keepsSession = true;
     // Any change to what's open is written a moment later.
@@ -405,6 +476,7 @@ class AppStore {
       await this.flush();
       const next = await api.renameEntry(path, name);
       this.remapPaths(path, next);
+      this.applyMode(path, next);
       await this.refreshTree();
       this.selectedPath = next;
     } catch (e) {
@@ -717,6 +789,8 @@ class AppStore {
       if (text === null) return false;
       const to = await api.copyToVault(path, text);
       this.remapPaths(path, to);
+      // A file type the vault doesn't list becomes a .txt note.
+      this.applyMode(path, to);
       this.failed.delete(to);
       clearTimeout(this.timers.get(to));
       this.timers.delete(to);
@@ -731,6 +805,18 @@ class AppStore {
       this.fail(e);
       return false;
     }
+  }
+
+  /** Puts every editor state of a file renamed `from` → `path` into the mode its new name calls for. */
+  private applyMode(from: string, path: string) {
+    const doc = this.docs.get(path);
+    if (!doc || (isNoteFile(from) && isNoteFile(path))) return;
+    const spec = { effects: modeEffect(path, this.docText(path) ?? "") };
+    if (this.active === path && this.view) this.view.dispatch(spec);
+    else doc.state = doc.state.update(spec).state;
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec);
+    const kept = this.splitStates.get(path);
+    if (kept) this.splitStates.set(path, kept.update(spec).state);
   }
 
   /**
@@ -754,7 +840,7 @@ class AppStore {
     return this.find(path)?.is_dir ? path : parentDir(path);
   }
 
-  /** Shows notes dropped on the window, each in its own tab; the last one ends up active. */
+  /** Shows notes dropped on the window or opened from Explorer, each in its own tab; the last one ends up active. */
   async openDropped({ paths, error }: DropResult) {
     this.menuOpen = this.settingsOpen = this.aboutOpen = false;
     this.ctx = null;
@@ -764,6 +850,16 @@ class AppStore {
       await this.open(path, { newTab: true });
     }
     if (error) this.fail(error);
+  }
+
+  /** Opens the files Jotsy was started with from Explorer. */
+  async openLaunched() {
+    try {
+      const paths = await api.takeLaunched();
+      if (paths.length) await this.openDropped({ paths });
+    } catch (e) {
+      this.fail(e);
+    }
   }
 
   async saveAs() {
@@ -800,6 +896,8 @@ class AppStore {
 
   /** Ctrl+S: writes pending edits now and retries any that failed. Autosave does the rest. */
   async saveNow() {
+    this.autoTrim(this.view, true);
+    this.autoTrim(this.splitView, true);
     await this.flush();
     this.updateSaveStatus();
   }
@@ -816,11 +914,14 @@ class AppStore {
           if (this.active === ref.path) this.cursor = { line, col };
           this.saveSessionSoon();
         },
+        onIndent: () => {
+          if (this.active === ref.path && this.view) this.indent = indentIn(this.view.state);
+        },
         onTransactions: (trs) => this.mirror(ref.path, trs, "main"),
         onError: (e) => this.fail(e),
         beforeImages: () => this.readyForImages(ref.path),
         onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
-      }),
+      }, path),
     };
     this.docs.set(path, doc);
     return doc;
@@ -886,7 +987,10 @@ class AppStore {
 
   private activate(path: string) {
     // Keep the outgoing tab's latest state (undo history, cursor) before switching.
-    if (this.active !== path) this.storeActive();
+    if (this.active !== path) {
+      this.autoTrim(this.view);
+      this.storeActive();
+    }
     this.active = path;
     this.selectInTree(path);
     const st = this.docs.get(path)!.state;
@@ -894,6 +998,8 @@ class AppStore {
     const head = st.selection.main.head;
     const line = st.doc.lineAt(head);
     this.cursor = { line: line.number, col: head - line.from + 1 };
+    this.indent = indentIn(st);
+    this.loadFormat(path);
     if (this.view) {
       this.view.setState(st);
       this.view.dispatch({ effects: EditorView.scrollIntoView(st.selection.main.head, { y: "nearest" }) });
@@ -914,6 +1020,7 @@ class AppStore {
   }
 
   async close(path: string, opts: { save?: boolean } = {}) {
+    if (opts.save !== false && this.active === path) this.autoTrim(this.view);
     if (opts.save !== false) await this.flushOne(path);
     if (this.active === path) this.storeActive();
     const i = this.tabs.indexOf(path);
@@ -928,6 +1035,8 @@ class AppStore {
       else {
         this.active = null;
         this.done = { done: 0, total: 0 };
+        this.indent = null;
+        this.format = null;
       }
     }
   }
@@ -1043,7 +1152,7 @@ class AppStore {
       onError: (e) => this.fail(e),
       beforeImages: () => this.readyForImages(ref.path),
       onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
-    });
+    }, path);
   }
 
   closeSplit() {
@@ -1095,10 +1204,12 @@ class AppStore {
   }
 
   /** Replaces a loaded document's text (keeps undo history). */
-  private replaceDoc(path: string, text: string) {
+  /** `fresh`: the old text was misread, so undo must not bring it back. */
+  private replaceDoc(path: string, text: string, fresh = false) {
     const doc = this.docs.get(path);
     if (!doc) return;
-    const spec = (len: number) => ({ changes: { from: 0, to: len, insert: text }, annotations: syncAnnotation.of(true) });
+    const annotations = [syncAnnotation.of(true), ...(fresh ? [Transaction.addToHistory.of(false)] : [])];
+    const spec = (len: number) => ({ changes: { from: 0, to: len, insert: text }, annotations });
     if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
     else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
     if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state.doc.length));
@@ -1301,6 +1412,174 @@ class AppStore {
     else if (m.kind === "shots") m.resolve(result && typeof result === "object" && "step" in result ? result : null);
     else if (m.kind === "link") m.resolve(result && typeof result === "object" && "url" in result ? result : null);
     else m.resolve(typeof result === "string" ? result : null);
+  }
+
+  // ---------- Indentation ----------
+
+  /** Changes the indent defaults; open code files follow unless their indent was picked by hand. */
+  setIndentDefaults(patch: Partial<IndentDefaults>) {
+    this.indentDefaults = { ...this.indentDefaults, ...patch };
+    localStorage.setItem(INDENT_KEY, JSON.stringify(this.indentDefaults));
+    setIndentDefaults(this.indentDefaults);
+    this.updateEditors(refreshIndent);
+  }
+
+  /** Applies `effectFor` to every editor state: shown, kept for a tab or for the split pane. */
+  private updateEditors(effectFor: (st: EditorState) => StateEffect<unknown> | null) {
+    const update = (st: EditorState) => {
+      const effect = effectFor(st);
+      return effect ? st.update({ effects: effect }).state : st;
+    };
+    for (const v of [this.view, this.splitView]) {
+      const effect = v && effectFor(v.state);
+      if (effect) v.dispatch({ effects: effect });
+    }
+    for (const [path, doc] of this.docs) if (path !== this.active) doc.state = update(doc.state);
+    for (const [path, st] of this.splitStates) this.splitStates.set(path, update(st));
+  }
+
+  /** Sets what code files show; picked in Settings unless `fromHotkey`. */
+  setWhitespace(w: Whitespace, fromHotkey = false) {
+    this.whitespace = w;
+    localStorage.setItem(WHITESPACE_KEY, w);
+    if (!fromHotkey) localStorage.removeItem(WHITESPACE_BACK_KEY);
+    setWhitespace(w);
+    this.updateEditors(refreshWhitespace);
+  }
+
+  /**
+   * The hotkey: shows all whitespace, and the next press goes back to the setting. Always all,
+   * so a press shows something even where Trailing would mark nothing.
+   */
+  toggleWhitespace() {
+    if (this.whitespace !== "all") {
+      localStorage.setItem(WHITESPACE_BACK_KEY, this.whitespace);
+      this.setWhitespace("all", true);
+    } else {
+      const back = localStorage.getItem(WHITESPACE_BACK_KEY);
+      this.setWhitespace(isWhitespace(back) && back !== "all" ? back : "off", true);
+    }
+  }
+
+  /**
+   * Sets the active code file's indent. With `convert`, its existing indentation is rewritten
+   * to match too, as one undo step.
+   */
+  setFileIndent(indent: Indent, convert = false) {
+    const view = this.view;
+    if (!view || !indentIn(view.state)) return;
+    view.dispatch({ changes: convert ? reindent(view.state, indent) : [], effects: chooseIndent(indent) });
+    // The text change reaches the split pane by itself; the indent doesn't.
+    if (this.splitView && this.splitPath === this.active && indentIn(this.splitView.state)) {
+      this.splitView.dispatch({ effects: chooseIndent(indent) });
+    }
+    view.focus();
+  }
+
+  // ---------- Trailing whitespace ----------
+
+  setTrimOnSave(on: boolean) {
+    this.trimOnSave = on;
+    localStorage.setItem(TRIM_KEY, String(on));
+  }
+
+  setFinalNewline(mode: FinalNewline) {
+    this.finalNewline = mode;
+    localStorage.setItem(FINAL_NEWLINE_KEY, mode);
+  }
+
+  /**
+   * Trims the code file in `view` and ends it with a line break, as the settings say;
+   * `keepCursorLines` while the user may go on typing.
+   */
+  private autoTrim(view: EditorView | null, keepCursorLines = false) {
+    if (!view) return;
+    const changes = cleanUp(view.state, { trim: this.trimOnSave, newline: this.finalNewline, keepCursorLines });
+    if (changes) view.dispatch({ changes, userEvent: "delete.trim" });
+  }
+
+  /** The menu item and hotkey: trims every line of the code file in `view`, setting or not. */
+  trimWhitespace(view = this.view) {
+    if (!view) return;
+    const changes = trimTrailing(view.state);
+    if (changes.length) view.dispatch({ changes, userEvent: "delete.trim" });
+    view.focus();
+  }
+
+  // ---------- File format ----------
+
+  private loadFormat(path: string) {
+    this.format = null;
+    if (isNoteFile(path)) return;
+    api.fileFormat(path).then(
+      (f) => {
+        if (this.active === path) this.format = f;
+      },
+      (e) => this.fail(e),
+    );
+  }
+
+  /**
+   * Reopen with encoding: shows how the active file's text reads in each encoding, then reads
+   * it again in the one picked. The file isn't changed; its edits are saved first.
+   */
+  async reopenWithEncoding() {
+    const path = this.active;
+    const now = this.format;
+    if (!path || !now) return;
+    await this.flushOne(path);
+    if (this.failed.has(path)) {
+      this.fail("Save or undo your edits first: they couldn't be saved in this encoding.");
+      return;
+    }
+    try {
+      const samples = await api.previewEncodings(path, REOPEN_CHOICES);
+      // Readable ones first, in the menu's order; the current one says so.
+      const options = [...samples.filter((s) => s.sample !== null), ...samples.filter((s) => s.sample === null)].map((s) => ({
+        value: s.encoding,
+        label: encodingLabel(s.encoding, false) + (sameEncoding({ encoding: s.encoding, bom: false }, { ...now, bom: false }) ? " (current)" : ""),
+        hint: s.sample === null ? "Can't read this file" : s.sample || "No text",
+      }));
+      const encoding = await this.pick({ title: "Reopen with encoding", placeholder: "Search encodings", options });
+      if (!encoding || this.active !== path) return;
+      const text = await api.reopenWithEncoding(path, encoding);
+      this.replaceDoc(path, text, true);
+      this.format = await api.fileFormat(path);
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.view?.focus();
+    }
+  }
+
+  /**
+   * Saves the active file stored as `format` from now on. Its edits go with it, so a save that
+   * failed because the old encoding lacked a character succeeds this way.
+   */
+  async setFileFormat(format: FileFormat) {
+    const path = this.active;
+    const text = path && this.docText(path);
+    if (!path || text === null) return;
+    const pending = this.timers.has(path);
+    clearTimeout(this.timers.get(path));
+    this.timers.delete(path);
+    this.writing.set(path, (this.writing.get(path) ?? 0) + 1);
+    try {
+      await api.setFileFormat(path, text, format);
+      this.failed.delete(path);
+      if (this.active === path) this.format = format;
+    } catch (e) {
+      this.fail(e);
+      // Edits that were waiting still are: save them the old way, as before.
+      const now = this.docText(path);
+      if (pending && now !== null) this.changed(path, now, true);
+    } finally {
+      const n = (this.writing.get(path) ?? 1) - 1;
+      if (n > 0) this.writing.set(path, n);
+      else this.writing.delete(path);
+      this.updateSaveStatus();
+    }
+    this.view?.focus();
   }
 
   // ---------- Theme ----------

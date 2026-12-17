@@ -85,6 +85,8 @@
     focusTree: () => app.focusTree(),
     toggleSidebar: () => (app.sidebarOpen = !app.sidebarOpen),
     settings: () => (app.settingsOpen = true),
+    whitespace: () => app.toggleWhitespace(),
+    trimWhitespace: () => app.trimWhitespace(),
   };
 
   function stepTab(step: number) {
@@ -150,7 +152,7 @@
   {/if}
   {#if app.ctx}
     {#key app.ctx}
-      <ContextMenu x={app.ctx.x} y={app.ctx.y} items={app.ctx.items} />
+      <ContextMenu x={app.ctx.x} y={app.ctx.y} items={app.ctx.items} above={app.ctx.above} />
     {/key}
   {/if}
   <Modal />

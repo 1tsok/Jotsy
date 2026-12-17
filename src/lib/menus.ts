@@ -73,8 +73,18 @@ import {
   ArrowRight,
   ArrowDownAZ,
   ArrowUpZA,
+  X,
+  Space,
+  ArrowRightToLine,
+  Ruler,
+  Replace,
+  CornerDownLeft,
+  Languages,
+  FileSearch,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
+import { isCode, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
+import { ENCODING_CHOICES, EOL_CHOICES, EOL_LABELS, encodingLabel, sameEncoding, type FileFormat } from "./fileformat";
 import { hotkeys } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
 import { newImageStem } from "./attachments";
@@ -312,6 +322,45 @@ export function calloutTypeMenu(current: string, pick: (type: string) => void): 
   }));
 }
 
+/** The status bar's indent menu for the active code file. */
+export function indentMenu(now: Indent): MenuEntry[] {
+  const set = (i: Indent, convert = false) => () => app.setFileIndent(i, convert);
+  return [
+    { label: "Indent with spaces", icon: Space, checked: !now.tabs, action: set({ ...now, tabs: false }) },
+    { label: "Indent with tabs", icon: ArrowRightToLine, checked: now.tabs, action: set({ ...now, tabs: true }) },
+    {
+      label: now.tabs ? "Tab width" : "Indent size",
+      icon: Ruler,
+      submenu: INDENT_SIZES.map((size) => ({ label: String(size), checked: now.size === size, action: set({ ...now, size }) })),
+    },
+    "sep",
+    { label: "Convert indentation to spaces", icon: Replace, action: set({ ...now, tabs: false }, true) },
+    { label: "Convert indentation to tabs", icon: Replace, action: set({ ...now, tabs: true }, true) },
+  ];
+}
+
+/** The status bar's menu for how the active code file is stored. Picking saves it that way. */
+export function formatMenu(now: FileFormat): MenuEntry[] {
+  const set = (f: FileFormat) => () => app.setFileFormat(f);
+  // A file in an encoding or with line endings the menu doesn't offer still shows them, checked.
+  const eols = EOL_CHOICES.some((c) => c.eol === now.eol) ? EOL_CHOICES : [...EOL_CHOICES, { eol: now.eol, label: `Classic Mac (${EOL_LABELS[now.eol]})` }];
+  const encodings = ENCODING_CHOICES.some((c) => sameEncoding(c, now)) ? ENCODING_CHOICES : [...ENCODING_CHOICES, now];
+  return [
+    ...eols.map(({ eol, label }) => ({ label, icon: CornerDownLeft, checked: now.eol === eol, action: set({ ...now, eol }) })),
+    "sep",
+    { label: "Reopen with encoding…", icon: FileSearch, action: () => app.reopenWithEncoding() },
+    {
+      label: "Save with encoding",
+      icon: Languages,
+      submenu: encodings.map((c) => ({
+        label: encodingLabel(c.encoding, c.bom),
+        checked: sameEncoding(c, now),
+        action: set({ ...now, encoding: c.encoding, bom: c.bom }),
+      })),
+    },
+  ];
+}
+
 export function emptyAreaMenu(): MenuEntry[] {
   return [
     { label: "New note", icon: SquarePen, action: () => app.newNote("") },
@@ -355,6 +404,17 @@ export function fileMenu(path: string): MenuEntry[] {
     "sep",
     { label: "Rename…", icon: Pencil, shortcut: hotkeys.key("rename"), action: () => void (app.renamingPath = path) },
     { label: "Delete", icon: Trash, danger: true, action: () => app.remove(path) },
+  ];
+}
+
+/** Menu for a tab. The only one a file outside the vault has, as the tree doesn't show it. */
+export function tabMenu(path: string, close: () => void): MenuEntry[] {
+  return [
+    { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
+    { label: "Copy path", icon: Clipboard, action: () => app.copyPath(path, true) },
+    "sep",
+    // The hotkey closes the main pane's active tab, whichever tab was clicked.
+    { label: "Close", icon: X, shortcut: path === app.active ? hotkeys.key("closeTab") : undefined, action: close },
   ];
 }
 
@@ -496,6 +556,7 @@ export function editorMenu(
   const short = query.length > 24 ? query.slice(0, 24) + "…" : query;
   const hasSelection = view.state.selection.ranges.some((r) => !r.empty);
   const main = view.state.selection.main;
+  const code = isCode(view.state);
   // Nothing left to select: an empty note, or the whole note already selected.
   const allSelected = main.from === 0 && main.to === view.state.doc.length;
   // Color of the highlight at the cursor, checked in Format → Highlight.
@@ -503,8 +564,8 @@ export function editorMenu(
   // Heading level of the cursor's line (0 = Body), checked in the Paragraph menu.
   const level = view.state.doc.lineAt(main.head).text.match(/^\s*(#{1,6})\s/)?.[1].length ?? 0;
 
-  return [
-    ...(query ? [{ label: `Search for "${short}"`, icon: Search, action: () => app.searchFor(query) }, "sep" as const] : []),
+  // Markdown only: code gets just the clipboard items.
+  const formatting: MenuEntry[] = [
     {
       label: "Format",
       icon: Brush,
@@ -564,6 +625,11 @@ export function editorMenu(
     "sep",
     { label: "Clear formatting", icon: Eraser, action: run(clearFormatting) },
     "sep",
+  ];
+
+  return [
+    ...(query ? [{ label: `Search for "${short}"`, icon: Search, action: () => app.searchFor(query) }, "sep" as const] : []),
+    ...(code ? [] : formatting),
     {
       label: "Cut",
       disabled: !hasSelection,
@@ -589,12 +655,12 @@ export function editorMenu(
     },
     {
       label: "Paste",
-      disabled: clipboard.text === "" && !clipboard.image,
+      disabled: clipboard.text === "" && (code || !clipboard.image),
       icon: ClipboardPaste,
       shortcut: "Ctrl+V",
       action: async () => {
         // No text but an image (a screenshot): save it and link it, as Ctrl+V does.
-        if (clipboard.text === "" && clipboard.image) {
+        if (!code && clipboard.text === "" && clipboard.image) {
           await linkImagesWhenSaved(view, () => api.pasteClipboardImage(`${newImageStem()}.png`));
           view.focus();
           return;
@@ -620,6 +686,18 @@ export function editorMenu(
         view.focus();
       },
     },
+    ...(code
+      ? [
+          "sep" as const,
+          {
+            label: "Trim trailing whitespace",
+            icon: Eraser,
+            disabled: trimTrailing(view.state).length === 0,
+            shortcut: hotkeys.key("trimWhitespace") || undefined,
+            action: () => app.trimWhitespace(view),
+          },
+        ]
+      : []),
   ];
 }
 

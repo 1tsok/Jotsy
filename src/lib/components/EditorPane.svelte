@@ -5,8 +5,9 @@
   import { ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
-  import { displayName, fileKind, crumbParts, isExternal, clipboardContents } from "$lib/api";
-  import { editorMenu, placeCursorForMenu } from "$lib/menus";
+  import { displayName, fileKind, crumbParts, isNoteFile, isExternal, clipboardContents } from "$lib/api";
+  import { editorMenu, formatMenu, indentMenu, placeCursorForMenu } from "$lib/menus";
+  import { formatLabel } from "$lib/fileformat";
   import OutsideNote from "./OutsideNote.svelte";
   import SplitPane from "./SplitPane.svelte";
 
@@ -26,6 +27,18 @@
     // Read before building, so Paste shows greyed out when there is nothing to paste.
     const clipboard = await clipboardContents();
     app.ctx = { x: e.clientX, y: e.clientY, items: editorMenu(view, e, clipboard) };
+  }
+
+  function onIndentClick(e: MouseEvent) {
+    if (!app.indent) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    app.ctx = { x: r.left, y: r.top - 4, items: indentMenu(app.indent), above: true };
+  }
+
+  function onFormatClick(e: MouseEvent) {
+    if (!app.format) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    app.ctx = { x: r.left, y: r.top - 4, items: formatMenu(app.format), above: true };
   }
 
   let crumbs = $derived(app.active ? crumbParts(app.active) : []);
@@ -75,12 +88,24 @@
 
   <footer class="status">
     {#if app.active}
-      <span class="progress" title="Lines marked done with strikethrough">
-        <CircleCheck size={13} strokeWidth={1.75} />
-        {app.done.done} of {app.done.total} done
-      </span>
+      {#if isNoteFile(app.active)}
+        <span class="progress" title="Lines marked done with strikethrough">
+          <CircleCheck size={13} strokeWidth={1.75} />
+          {app.done.done} of {app.done.total} done
+        </span>
+      {/if}
       <span>{fileKind(app.active)}</span>
       <span class="push">Ln {app.cursor.line}, Col {app.cursor.col}</span>
+      {#if app.indent}
+        <button class="stat" title="Change indentation" onclick={onIndentClick}>
+          {app.indent.tabs ? "Tabs" : "Spaces"}: {app.indent.size}
+        </button>
+      {/if}
+      {#if app.indent && app.format}
+        <button class="stat" title="Change encoding and line endings" onclick={onFormatClick}>
+          {formatLabel(app.format)}
+        </button>
+      {/if}
       <span class:err={app.saveStatus === "error"}>{saveLabel}</span>
     {/if}
   </footer>
@@ -209,6 +234,18 @@
   }
   .push {
     margin-left: auto;
+  }
+  .stat {
+    height: 20px;
+    margin: 0 calc(-1 * var(--gap-2));
+    padding: 0 var(--gap-2);
+    border-radius: var(--radius-sm);
+    font: inherit;
+    color: inherit;
+  }
+  .stat:hover {
+    background: var(--hover);
+    color: var(--text-2);
   }
   .err {
     color: var(--danger);

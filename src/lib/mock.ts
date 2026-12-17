@@ -3,6 +3,7 @@
 
 import type { DropResult, Entry, SearchHit } from "./api";
 import type { Release } from "./updates";
+import type { FileFormat } from "./fileformat";
 
 const files = new Map<string, string>([
   ["Cupidus/Layout/Notes.md", "`030`\n~~Cupidus lower and back by 50%~~\n~~Crystal further left~~\n\n`050`\nIdle on Allure\nShe levitates\n\n`060`\nDim the body\nStart move A\n"],
@@ -48,6 +49,9 @@ function unique(make: (n: number) => string, exists: (p: string) => boolean) {
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
+/** How files are "stored", for the status bar's format menu. */
+const formats = new Map<string, FileFormat>();
+
 /** Pasted images, as object URLs, by file name. */
 const images = new Map<string, string>();
 
@@ -76,6 +80,26 @@ export const mockApi = {
   listTree: async () => tree(""),
   readNote: async (path: string) => files.get(path) ?? "",
   writeNote: async (path: string, content: string) => void files.set(path, content),
+  fileFormat: async (path: string): Promise<FileFormat> => formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" },
+  // The preview has no bytes: every encoding reads the text as it is, except UTF-16.
+  previewEncodings: async (path: string, encodings: string[]) =>
+    encodings.map((encoding) => ({
+      encoding,
+      sample: encoding.startsWith("UTF-16") ? null : ((files.get(path) ?? "").split("\n").find((l) => l.trim()) ?? "").trim().slice(0, 40),
+    })),
+  reopenWithEncoding: async (path: string, encoding: string) => {
+    const now = formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" as const };
+    formats.set(path, { ...now, encoding, bom: false });
+    return files.get(path) ?? "";
+  },
+  setFileFormat: async (path: string, content: string, format: FileFormat) => {
+    // Like windows-1251, the preview's stand-in for a legacy encoding has no arrows.
+    if (format.encoding !== "UTF-8" && !format.encoding.startsWith("UTF-16") && /[^\u0000-\u04ff]/.test(content)) {
+      throw new Error(`Can't switch to ${format.encoding}: the text has characters it lacks.`);
+    }
+    files.set(path, content);
+    formats.set(path, format);
+  },
   createNote: async (dir: string) => {
     const p = unique((n) => join(dir, n === 1 ? "Untitled.md" : `Untitled ${n}.md`), (p) => files.has(p));
     files.set(p, "");
@@ -90,7 +114,7 @@ export const mockApi = {
     const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
     if (files.has(path)) {
       const ext = path.match(/\.[^./]+$/)?.[0] ?? "";
-      const to = join(parent, /\.(md|markdown|txt)$/i.test(newName) ? newName : newName + ext);
+      const to = join(parent, /\.(md|markdown|txt|json|py)$/i.test(newName) ? newName : newName + ext);
       files.set(to, files.get(path)!);
       files.delete(path);
       return to;
@@ -132,6 +156,8 @@ export const mockApi = {
     return p;
   },
   keepOutside: async (_paths: string[]) => {},
+  takeLaunched: async () => [] as string[],
+  onLaunched: async (_run: () => void) => () => {},
   droppedNotes: async (dropped: File[], dir: string): Promise<DropResult> => {
     const paths: string[] = [];
     for (const f of dropped) {

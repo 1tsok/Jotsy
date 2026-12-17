@@ -3,8 +3,11 @@
 // for files opened from outside the vault.
 
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { fileLanguage } from "./codelang";
 import { mockApi } from "./mock";
 import { fetchLatestRelease } from "./updates";
+import type { FileFormat } from "./fileformat";
 
 export interface Entry {
   name: string;
@@ -65,6 +68,15 @@ const tauriApi = {
   listTree: () => invoke<Entry[]>("list_tree"),
   readNote: (path: string) => invoke<string>("read_note", { path }),
   writeNote: (path: string, content: string) => invoke<void>("write_note", { path, content }),
+  fileFormat: (path: string) => invoke<FileFormat>("file_format", { path }),
+  /** Saves `content` stored as `format` from now on; fails, changing nothing, if the text doesn't fit it. */
+  setFileFormat: (path: string, content: string, format: FileFormat) =>
+    invoke<void>("set_file_format", { path, content, format }),
+  /** How the file reads in each encoding; `sample` is null where it isn't text in it. */
+  previewEncodings: (path: string, encodings: string[]) =>
+    invoke<{ encoding: string; sample: string | null }[]>("preview_encodings", { path, encodings }),
+  /** Reads the file again as `encoding`, which it keeps for saving. The file isn't changed. */
+  reopenWithEncoding: (path: string, encoding: string) => invoke<string>("reopen_with_encoding", { path, encoding }),
   createNote: (dir: string) => invoke<string>("create_note", { dir }),
   createFolder: (dir: string) => invoke<string>("create_folder", { dir }),
   renameEntry: (path: string, newName: string) => invoke<string>("rename_entry", { path, newName }),
@@ -80,6 +92,10 @@ const tauriApi = {
   copyToVault: (path: string, content: string) => invoke<string>("copy_to_vault", { path, content }),
   /** Of the outside files from earlier sessions, only these may be reopened next time. */
   keepOutside: (paths: string[]) => invoke<void>("keep_outside", { paths }),
+  /** Files opened with Jotsy from Explorer since the last call. */
+  takeLaunched: () => invoke<string[]>("take_launched"),
+  /** Calls `run` when there are more of them. */
+  onLaunched: (run: () => void) => listen("files-launched", run),
   searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
   saveAttachment: (name: string, bytes: Uint8Array) => invoke<string>("save_attachment", bytes, { headers: { name } }),
   pickImage: (stem: string) => invoke<string | null>("pick_image", { stem }),
@@ -154,9 +170,14 @@ export function parentDir(path: string): string {
   return i < 0 ? "" : path.slice(0, i);
 }
 
+const NOTE_RE = /\.(md|markdown|txt)$/i;
+
+/** Whether a file is a note; anything else opens as code. */
+export const isNoteFile = (path: string) => NOTE_RE.test(path);
+
 /** "Cupidus/Layout/Notes.md" -> "Notes" */
 export function displayName(path: string): string {
-  return baseName(path).replace(/\.(md|markdown|txt)$/i, "");
+  return baseName(path).replace(NOTE_RE, "");
 }
 
 /** Folder parts shown in the breadcrumb row. */
@@ -169,5 +190,6 @@ export function crumbParts(path: string): string[] {
 }
 
 export function fileKind(path: string): string {
+  if (!isNoteFile(path)) return fileLanguage(baseName(path))?.name ?? "Plain text";
   return /\.txt$/i.test(path) ? "Plain text" : "Markdown";
 }

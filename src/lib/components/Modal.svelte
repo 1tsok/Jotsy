@@ -343,11 +343,16 @@
     background: var(--hover);
   }
   .name {
+    flex-shrink: 0;
+    max-width: 60%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .hint {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--text-3);
     font-size: var(--fs-small);
     white-space: nowrap;

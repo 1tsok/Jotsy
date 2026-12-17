@@ -1,0 +1,290 @@
+// Files that aren't notes (.json, .py, .log…) open as code: monospace, highlighted by file
+// type, with none of the Markdown preview, keys or menus, which would garble them.
+
+import {
+  ChangeSet,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Facet,
+  Prec,
+  StateEffect,
+  countColumn,
+  type ChangeSpec,
+  type Extension,
+  type StateCommand,
+} from "@codemirror/state";
+import { EditorView, ViewPlugin, highlightTrailingWhitespace, highlightWhitespace, keymap } from "@codemirror/view";
+import { indentUnit } from "@codemirror/language";
+import { invertedEffects } from "@codemirror/commands";
+import { fileLanguage } from "./codelang";
+
+const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
+
+/** Whether the editor shows a code file rather than a note. */
+export const isCode = (state: EditorState) => state.facet(codeFacet);
+
+// ---------- Indentation ----------
+
+/** How a code file indents: with tab characters or with spaces, and how wide one level is. */
+export interface Indent {
+  tabs: boolean;
+  size: number;
+}
+
+/** What code files indent with when they don't say themselves. */
+export interface IndentDefaults extends Indent {
+  /** Follow the file's own indentation when it has any. */
+  detect: boolean;
+}
+
+export const INDENT_SIZES = [2, 4, 8];
+
+let defaults: IndentDefaults = { tabs: false, size: 4, detect: true };
+
+/** Sets the indent code files open with; see `refreshIndent` for files already open. */
+export function setIndentDefaults(d: IndentDefaults) {
+  defaults = { ...d };
+}
+
+/** Where a file's indent came from: the file itself, the defaults, or the user's pick for it. */
+type IndentSource = "file" | "default" | "chosen";
+const sourceFacet = Facet.define<IndentSource, IndentSource>({ combine: (v) => v[0] ?? "default" });
+const indentConf = new Compartment();
+
+const sizeThemes = new Map<number, Extension>();
+// The doubled class outranks the note look's tab size, which is !important too.
+function sizeTheme(n: number): Extension {
+  let t = sizeThemes.get(n);
+  if (!t) sizeThemes.set(n, (t = EditorView.theme({ ".cm-content.cm-content": { tabSize: `${n} !important` } })));
+  return t;
+}
+
+const indentExt = (i: Indent, source: IndentSource): Extension => [
+  indentUnit.of(i.tabs ? "\t" : " ".repeat(i.size)),
+  EditorState.tabSize.of(i.size),
+  sizeTheme(i.size),
+  sourceFacet.of(source),
+];
+
+/**
+ * What the file indents with, going by its first indented line; null when nothing is.
+ * A tab's width isn't in the file, so tabs get `tabSize`.
+ */
+export function detectIndent(text: string, tabSize = defaults.size): Indent | null {
+  const lead = text.match(/^(\t| {2,8})(?=[^\s*])/m)?.[1];
+  if (!lead) return null;
+  return lead === "\t" ? { tabs: true, size: tabSize } : { tabs: false, size: lead.length };
+}
+
+function startIndent(text: string): Extension {
+  const found = defaults.detect ? detectIndent(text) : null;
+  return found ? indentExt(found, "file") : indentExt({ tabs: defaults.tabs, size: defaults.size }, "default");
+}
+
+/** The indent a code file uses now; null for a note. */
+export function indentIn(state: EditorState): Indent | null {
+  if (!isCode(state)) return null;
+  return { tabs: state.facet(indentUnit) === "\t", size: state.tabSize };
+}
+
+const pickIndent = StateEffect.define<{ indent: Indent; source: IndentSource }>();
+
+/** Switches a code file to `i`; it keeps it when the defaults change. */
+export const chooseIndent = (i: Indent) => pickIndent.of({ indent: i, source: "chosen" });
+
+const indentPicking: Extension = [
+  EditorState.transactionExtender.of((tr) => {
+    const pick = tr.effects.find((e) => e.is(pickIndent));
+    return pick ? { effects: indentConf.reconfigure(indentExt(pick.value.indent, pick.value.source)) } : null;
+  }),
+  // Undoing a conversion brings the old indent back along with the old text.
+  invertedEffects.of((tr) => {
+    const before = indentIn(tr.startState);
+    if (!tr.docChanged || !before || !tr.effects.some((e) => e.is(pickIndent))) return [];
+    return [pickIndent.of({ indent: before, source: tr.startState.facet(sourceFacet) })];
+  }),
+];
+
+/** Applies the current defaults to a code file whose indent wasn't picked by hand; null for any other. */
+export function refreshIndent(state: EditorState): StateEffect<unknown> | null {
+  if (!isCode(state) || state.facet(sourceFacet) === "chosen") return null;
+  return indentConf.reconfigure(startIndent(state.doc.toString()));
+}
+
+/**
+ * Rewrites each line's leading whitespace from the file's current indent to `to`, level by
+ * level. Spaces short of a full level (alignment, the ` * ` of doc comments) are kept.
+ */
+export function reindent(state: EditorState, to: Indent): ChangeSpec[] {
+  const tab = state.tabSize;
+  const unit = state.facet(indentUnit);
+  const level = unit === "\t" ? tab : unit.length;
+  const changes: ChangeSpec[] = [];
+  for (let n = 1; n <= state.doc.lines; n++) {
+    const line = state.doc.line(n);
+    const lead = /^[ \t]*/.exec(line.text)![0];
+    if (!lead) continue;
+    let col = 0;
+    for (const ch of lead) col = ch === "\t" ? col + tab - (col % tab) : col + 1;
+    const levels = Math.floor(col / level);
+    const next = (to.tabs ? "\t".repeat(levels) : " ".repeat(levels * to.size)) + " ".repeat(col % level);
+    if (next !== lead) changes.push({ from: line.from, to: line.from + lead.length, insert: next });
+  }
+  return changes;
+}
+
+// ---------- Tab key ----------
+
+/**
+ * Tab with nothing selected: one indent at each cursor, wherever it is in the line, as in
+ * Notepad++. With spaces it goes to the next indent stop, so text after it lines up in
+ * columns. With a selection it returns false, and Tab indents the selected lines as before.
+ */
+export const insertIndent: StateCommand = ({ state, dispatch }) => {
+  if (!isCode(state) || state.selection.ranges.some((r) => !r.empty)) return false;
+  const unit = state.facet(indentUnit);
+  const tr = state.changeByRange((r) => {
+    const line = state.doc.lineAt(r.head);
+    const col = countColumn(line.text.slice(0, r.head - line.from), state.tabSize);
+    const insert = unit === "\t" ? "\t" : " ".repeat(unit.length - (col % unit.length));
+    return { changes: { from: r.head, insert }, range: EditorSelection.cursor(r.head + insert.length) };
+  });
+  dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input.indent" }));
+  return true;
+};
+
+// Ahead of the editor's own Tab, which indents the whole line.
+const tabKey = Prec.high(keymap.of([{ key: "Tab", run: insertIndent }]));
+
+// ---------- Trailing whitespace ----------
+
+/**
+ * Removes spaces and tabs at line ends in a code file; nothing for a note, where two trailing
+ * spaces are a line break. With `keepCursorLines` the lines a cursor is on are left, so a
+ * space just typed before the next word survives.
+ */
+export function trimTrailing(state: EditorState, keepCursorLines = false): ChangeSpec[] {
+  if (!isCode(state)) return [];
+  const keep = new Set(keepCursorLines ? state.selection.ranges.map((r) => state.doc.lineAt(r.head).number) : []);
+  const changes: ChangeSpec[] = [];
+  for (let n = 1; n <= state.doc.lines; n++) {
+    if (keep.has(n)) continue;
+    const line = state.doc.line(n);
+    const end = /[ \t]+$/.exec(line.text);
+    if (end) changes.push({ from: line.from + end.index, to: line.to });
+  }
+  return changes;
+}
+
+// ---------- Final newline ----------
+
+/** What ends a code file: left as is, a line break added if missing, or exactly one line break. */
+export type FinalNewline = "off" | "add" | "one";
+
+/**
+ * The change that ends a code file the way `mode` says; null if it already does. An empty
+ * file stays empty. With `keepCursorLines`, blank lines at the end with a cursor in them stay.
+ */
+export function finalNewline(state: EditorState, mode: FinalNewline, keepCursorLines = false): ChangeSpec | null {
+  const text = state.doc.toString();
+  if (mode === "off" || !isCode(state) || !text.trim()) return null;
+  const end = text.length;
+  // Line breaks, and blank lines between them, after the last text.
+  let from = /(\n[ \t]*)*$/.exec(text)!.index;
+  const typing = keepCursorLines && state.selection.ranges.some((r) => r.head > from);
+  if (mode === "add" || typing) from = end;
+  if (from === end && text.endsWith("\n")) return null;
+  if (text.slice(from) === "\n") return null;
+  return { from, to: end, insert: "\n" };
+}
+
+/**
+ * Everything the save settings ask of a code file, as one change (one undo step): trailing
+ * whitespace off, then the final newline; null when there is nothing to do.
+ */
+export function cleanUp(state: EditorState, opts: { trim: boolean; newline: FinalNewline; keepCursorLines?: boolean }): ChangeSet | null {
+  const trimmed = state.update({ changes: opts.trim ? trimTrailing(state, opts.keepCursorLines) : [] });
+  const nl = finalNewline(trimmed.state, opts.newline, opts.keepCursorLines);
+  const changes = nl ? trimmed.changes.compose(ChangeSet.of(nl, trimmed.state.doc.length)) : trimmed.changes;
+  return changes.empty ? null : changes;
+}
+
+// ---------- Whitespace ----------
+
+/** Which whitespace code files show: none, only spaces and tabs at line ends, or all of it. */
+export type Whitespace = "off" | "trailing" | "all";
+
+let whitespace: Whitespace = "off";
+const whitespaceConf = new Compartment();
+
+// Doubled classes outrank CodeMirror's own look for these.
+const whitespaceLook = EditorView.theme({
+  ".cm-highlightSpace.cm-highlightSpace": {
+    background: "radial-gradient(circle at 50% 55%, var(--text-3) 18%, transparent 0) no-repeat",
+    backgroundSize: ".4em",
+    backgroundPosition: "calc(min(50%, 0px)) center",
+  },
+  ".cm-trailingSpace.cm-trailingSpace": { backgroundColor: "color-mix(in srgb, var(--danger) 22%, transparent)" },
+});
+
+const whitespaceExt = (w: Whitespace): Extension =>
+  w === "all"
+    ? [highlightWhitespace(), highlightTrailingWhitespace(), whitespaceLook]
+    : w === "trailing"
+      ? [highlightTrailingWhitespace(), whitespaceLook]
+      : [];
+
+/** Sets what code files show; see `refreshWhitespace` for files already open. */
+export function setWhitespace(w: Whitespace) {
+  whitespace = w;
+}
+
+/** Shows the current whitespace setting in a code file; null for a note. */
+export const refreshWhitespace = (state: EditorState): StateEffect<unknown> | null =>
+  isCode(state) ? whitespaceConf.reconfigure(whitespaceExt(whitespace)) : null;
+
+// ---------- Setup ----------
+
+const codeLook = EditorView.theme({
+  ".cm-scroller": { fontFamily: "var(--font-mono)" },
+  ".cm-content": { fontSize: "0.9em" },
+});
+
+/** The editor setup for the code file `name` holding `text`. */
+export function codeFile(name: string, text: string): Extension {
+  const language = new Compartment();
+  const desc = fileLanguage(name);
+  const ready = desc?.support;
+  // Each language loads the first time a file uses it; until then the text is plain.
+  const loader = ViewPlugin.define((view) => {
+    let gone = false;
+    if (desc && !ready) {
+      desc.load().then(
+        (support) => {
+          if (!gone) view.dispatch({ effects: language.reconfigure(support) });
+        },
+        (e) => console.error(e),
+      );
+    }
+    return { destroy: () => void (gone = true) };
+  });
+  return [
+    codeFacet.of(true),
+    indentConf.of(startIndent(text)),
+    indentPicking,
+    tabKey,
+    whitespaceConf.of(whitespaceExt(whitespace)),
+    language.of(ready ?? []),
+    loader,
+    codeLook,
+    // An image can't go into code, and CodeMirror would insert a dropped SVG as text.
+    EditorView.domEventHandlers({
+      drop(e) {
+        if (!e.dataTransfer?.files.length) return false;
+        e.preventDefault();
+        return true;
+      },
+    }),
+  ];
+}

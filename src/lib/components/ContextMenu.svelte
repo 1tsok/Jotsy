@@ -5,7 +5,7 @@
   import { app } from "$lib/app.svelte";
   import type { MenuEntry, MenuItem } from "$lib/menu";
 
-  let { x, y, items }: { x: number; y: number; items: MenuEntry[] } = $props();
+  let { x, y, items, above = false }: { x: number; y: number; items: MenuEntry[]; above?: boolean } = $props();
 
   let el: HTMLDivElement;
   let pos = $state({ left: 0, top: 0 });
@@ -22,7 +22,7 @@
     const r = el.getBoundingClientRect();
     pos = {
       left: Math.max(4, Math.min(x, innerWidth - r.width - 4)),
-      top: Math.max(4, Math.min(y, innerHeight - r.height - 4)),
+      top: Math.max(4, Math.min(above ? y - r.height : y, innerHeight - r.height - 4)),
     };
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
