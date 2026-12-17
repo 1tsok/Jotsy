@@ -39,6 +39,8 @@ import {
   Code,
   MessageSquare,
   Eraser,
+  FileDiff,
+  GitCompare,
   ScrollText,
   CopyMinus,
   ListX,
@@ -98,7 +100,7 @@ import {
   Languages,
   FileSearch,
 } from "@lucide/svelte";
-import { app } from "./app.svelte";
+import { app, isDiskCopy } from "./app.svelte";
 import { isCode, isJson, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
 import { ENCODING_CHOICES, EOL_CHOICES, EOL_LABELS, encodingLabel, sameEncoding, type FileFormat } from "./fileformat";
 import { hotkeys, type CommandId } from "./hotkeys.svelte";
@@ -426,15 +428,20 @@ export function fileMenu(path: string): MenuEntry[] {
 
 /** Menu for a tab. The only one a file outside the vault has, as the tree doesn't show it. */
 export function tabMenu(path: string, close: () => void): MenuEntry[] {
+  // The saved text "Compare with disk" shows: nothing to do with it but close it.
+  if (isDiskCopy(path)) return [{ label: "Close", icon: X, action: close }];
   const unsaved: MenuEntry[] = app.unsaved.has(path)
     ? [
         { label: "Save", icon: Save, shortcut: path === app.active ? hotkeys.key("save") : undefined, action: () => void app.saveFile(path) },
         { label: "Revert file", icon: Undo2, action: () => app.revert(path) },
+        { label: "Compare with disk", icon: FileDiff, action: () => app.compareWithDisk(path) },
         "sep",
       ]
     : [];
   return [
     ...unsaved,
+    { label: "Compare with…", icon: GitCompare, action: () => void app.compareWith(path) },
+    "sep",
     { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
     { label: "Copy path", icon: Clipboard, action: () => app.copyPath(path, true) },
     "sep",

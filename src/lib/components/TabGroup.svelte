@@ -3,9 +3,9 @@
   import { tick } from "svelte";
   import { flip } from "svelte/animate";
   import { cubicOut } from "svelte/easing";
-  import { ExternalLink, Plus, X } from "@lucide/svelte";
-  import { displayName, isExternal } from "$lib/api";
-  import { app } from "$lib/app.svelte";
+  import { ExternalLink, HardDrive, Plus, X } from "@lucide/svelte";
+  import { isExternal } from "$lib/api";
+  import { app, isDiskCopy } from "$lib/app.svelte";
   import { tabMenu } from "$lib/menus";
 
   let {
@@ -122,7 +122,7 @@
       role="tab"
       tabindex="0"
       aria-selected={path === active}
-      title={path.replace(/^ext:/, "")}
+      title={isDiskCopy(path) ? `${app.tabLabel(path)} (read-only)` : path.replace(/^ext:/, "")}
       onpointerdown={(e) => onPointerDown(e, path)}
       onclick={() => !suppressClick && onOpen(path)}
       onkeydown={(e) => e.key === "Enter" && onOpen(path)}
@@ -132,7 +132,10 @@
       {#if isExternal(path)}
         <span class="outside" role="img" aria-label="Outside the vault"><ExternalLink size={13} strokeWidth={1.75} /></span>
       {/if}
-      <span class="tab-name">{displayName(path)}</span>
+      {#if isDiskCopy(path)}
+        <span class="outside" role="img" aria-label="As saved on disk, read-only"><HardDrive size={13} strokeWidth={1.75} /></span>
+      {/if}
+      <span class="tab-name">{app.tabLabel(path)}</span>
       <button
         class="tab-close"
         aria-label={app.unsaved.has(path) ? "Close tab (unsaved changes)" : "Close tab"}

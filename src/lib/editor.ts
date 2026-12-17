@@ -32,6 +32,7 @@ import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLine
 import { api, baseName, isNoteFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
+import { diffMarks } from "./diffview";
 
 /** Marks transactions copied from the other pane of a split, so they aren't echoed back. */
 export const syncAnnotation = Annotation.define<boolean>();
@@ -1345,6 +1346,9 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
     // Whole words only, so double-clicking a space doesn't light up every other space.
     highlightSelectionMatches({ wholeWords: true }),
     mode.of(modeFor(path, doc)),
+    diffMarks,
+    // "Compare with disk" shows the saved text as a tab of its own, which can't be edited.
+    EditorState.readOnly.of(path.startsWith("disk:")),
     syntaxHighlighting(highlight),
     look,
     placeholder("Start typing…"),

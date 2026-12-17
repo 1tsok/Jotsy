@@ -10,6 +10,7 @@
   import { encodingLabel, formatLabel, EOL_LABELS } from "$lib/fileformat";
   import OutsideNote from "./OutsideNote.svelte";
   import SplitPane from "./SplitPane.svelte";
+  import DiffBar from "./DiffBar.svelte";
 
   let host: HTMLDivElement;
 
@@ -104,6 +105,10 @@
     {#if app.splitPath}
       <SplitPane path={app.splitPath} />
     {/if}
+
+    {#if app.diffShown}<DiffBar />{/if}
+
+
   </div>
 
   <footer class="status">
@@ -158,6 +163,7 @@
     background: var(--bg-editor);
   }
   .panes {
+    position: relative;
     display: flex;
     flex: 1;
     min-height: 0;

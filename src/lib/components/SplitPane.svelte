@@ -3,8 +3,8 @@
   // Shares documents with the main pane.
   import { onMount } from "svelte";
   import { EditorView } from "@codemirror/view";
-  import { app } from "$lib/app.svelte";
-  import { displayName, crumbParts, isExternal, clipboardContents } from "$lib/api";
+  import { app, isDiskCopy } from "$lib/app.svelte";
+  import { crumbParts, isExternal, clipboardContents } from "$lib/api";
   import { editorMenu, placeCursorForMenu } from "$lib/menus";
   import { SPLIT_DEFAULT } from "$lib/app.svelte";
   import OutsideNote from "./OutsideNote.svelte";
@@ -50,7 +50,7 @@
     }
   });
 
-  let crumbs = $derived(crumbParts(path));
+  let crumbs = $derived(crumbParts(isDiskCopy(path) ? path.slice("disk:".length) : path));
 
   async function onContextMenu(e: MouseEvent) {
     if (!view) return;
@@ -69,7 +69,7 @@
       {#each crumbs as part}
         <span>{part}</span><span class="slash">/</span>
       {/each}
-      <span class="current">{displayName(path)}</span>
+      <span class="current">{app.tabLabel(path)}</span>
     </nav>
     {#if isExternal(path)}<OutsideNote {path} />{/if}
   </header>
