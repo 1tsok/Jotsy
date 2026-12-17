@@ -165,12 +165,12 @@ function loadFlag(key: string, fallback: boolean, apply: (on: boolean) => void):
   return on;
 }
 
-const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "all";
+const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "selection" || v === "all";
 
 /** The saved whitespace setting, handed to the editor before any file opens. */
 function loadWhitespace(): Whitespace {
   const saved = localStorage.getItem(WHITESPACE_KEY);
-  const w = isWhitespace(saved) ? saved : "off";
+  const w = isWhitespace(saved) ? saved : "selection";
   setWhitespace(w);
   return w;
 }
@@ -2380,7 +2380,7 @@ class AppStore {
       this.setWhitespace("all", true);
     } else {
       const back = localStorage.getItem(WHITESPACE_BACK_KEY);
-      this.setWhitespace(isWhitespace(back) && back !== "all" ? back : "off", true);
+      this.setWhitespace(isWhitespace(back) && back !== "all" ? back : "selection", true);
     }
   }
 
