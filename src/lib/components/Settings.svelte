@@ -173,6 +173,38 @@
         </div>
         <div class="field">
           <div class="text">
+            <span>Line numbers</span>
+            <span class="hint">
+              In code files. Click a number to select its line, or drag over several.
+              {#if hotkeys.key("lineNumbers")}{hotkeys.key("lineNumbers")} shows or hides them.{/if}
+            </span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Line numbers">
+            {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
+              <button role="radio" aria-checked={app.lineNumbers === o.on} class:on={app.lineNumbers === o.on} onclick={() => app.setLineNumbers(o.on)}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Wrap long lines</span>
+            <span class="hint">
+              In code files; notes always wrap.
+              {#if hotkeys.key("wordWrap")}{hotkeys.key("wordWrap")} switches it.{/if}
+            </span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Wrap long lines">
+            {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
+              <button role="radio" aria-checked={app.wrapCode === o.on} class:on={app.wrapCode === o.on} onclick={() => app.setWrapCode(o.on)}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
             <span>Trim trailing whitespace</span>
             <span class="hint">In code files, when you save them. The line you're typing on keeps its spaces.</span>
           </div>

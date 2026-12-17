@@ -49,9 +49,16 @@ describe("a code file", () => {
   it("ignores formatting hotkeys and hides formatting in the menu", () => {
     open("a.json");
     view.dispatch({ selection: { anchor: 6 } });
-    for (const k of ["b", "i", "e", "d"]) expect(ctrl(k)).toBe(true);
+    for (const k of ["b", "i", "e"]) expect(ctrl(k)).toBe(true);
     expect(view.state.doc.toString()).toBe(JSON_TEXT);
-    expect(labels()).toEqual(["Cut", "Copy", "Paste", "Paste as plain text", "Select all", "-", "Trim trailing whitespace"]);
+    // Ctrl+D selects the word, then its next match, as in code editors.
+    expect(ctrl("d")).toBe(true);
+    expect(view.state.selection.ranges.length).toBe(1);
+    view.dispatch({ selection: { anchor: 6 } });
+    expect(labels()).toEqual([
+      "Cut", "Copy", "Paste", "Paste as plain text", "Select all", "-",
+      "Trim trailing whitespace", "Toggle comment", "Go to line…", "-", "Format JSON", "Minify JSON",
+    ]);
   });
 
   it("indents the way the file does", () => {

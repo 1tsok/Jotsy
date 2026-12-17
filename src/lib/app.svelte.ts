@@ -41,6 +41,11 @@ import {
   trimTrailing,
   setIndentDefaults,
   setWhitespace,
+  setLineNumbers as setNumbersDefault,
+  setWrapCode as setWrapDefault,
+  refreshNumbers,
+  refreshWrap,
+  formatJson,
   INDENT_SIZES,
   type Indent,
   type IndentDefaults,
@@ -78,6 +83,7 @@ export type Choice = { value: string; label: string; primary?: boolean };
 
 type Modal =
   | { kind: "choose"; title: string; body: string; choices: Choice[]; resolve: (value: string | null) => void }
+  | { kind: "input"; title: string; placeholder: string; value: string; confirmLabel: string; resolve: (value: string | null) => void }
   | { kind: "confirm"; title: string; body: string; confirmLabel: string; danger: boolean; resolve: (ok: boolean) => void }
   | { kind: "pick"; title: string; placeholder: string; options: PickOption[]; resolve: (value: string | null) => void }
   | { kind: "shots"; resolve: (range: ShotRange | null) => void }
@@ -107,6 +113,17 @@ const EDITORCONFIG_KEY = "jotsy.editorconfig";
 const FINAL_NEWLINES: FinalNewline[] = ["off", "add", "one"];
 /** The setting the hotkey goes back to after showing all whitespace. */
 const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
+
+const LINE_NUMBERS_KEY = "jotsy.lineNumbers";
+const WRAP_KEY = "jotsy.wrapCode";
+
+/** A saved On/Off setting, handed to the editor before any file opens. */
+function loadFlag(key: string, fallback: boolean, apply: (on: boolean) => void): boolean {
+  const saved = localStorage.getItem(key);
+  const on = saved === null ? fallback : saved === "true";
+  apply(on);
+  return on;
+}
 
 const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "all";
 
@@ -190,6 +207,10 @@ class AppStore {
   indentDefaults = $state(loadIndentDefaults());
   /** Which whitespace code files show (Settings → Editor, or the hotkey). */
   whitespace = $state(loadWhitespace());
+  /** Code files show line numbers (Settings → Editor, or the hotkey). */
+  lineNumbers = $state(loadFlag(LINE_NUMBERS_KEY, true, setNumbersDefault));
+  /** Long lines in code files wrap (Settings → Editor, or the hotkey). Notes always wrap. */
+  wrapCode = $state(loadFlag(WRAP_KEY, false, setWrapDefault));
   /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
   trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
   /** How code files end, seen to at the same moments as trimming (Settings → Editor). */
@@ -1383,6 +1404,26 @@ class AppStore {
     this.canFwd = this.fwd.length > 0;
   }
 
+  /** Go to line: asks for "line" or "line:column" in the focused pane, and moves the cursor there. */
+  async askGoToLine() {
+    const view = this.splitView?.hasFocus ? this.splitView : this.view;
+    if (!view || !this.active) return;
+    const doc = view.state.doc;
+    const answer = await this.ask({
+      title: "Go to line",
+      placeholder: `Line 1–${doc.lines}, or line:column`,
+      value: "",
+      confirmLabel: "Go",
+    });
+    const m = answer && /^\s*(\d+)\s*(?:[:,]\s*(\d+))?\s*$/.exec(answer);
+    if (m) {
+      const line = doc.line(Math.min(Math.max(Number(m[1]), 1), doc.lines));
+      const at = Math.min(line.from + Math.max(Number(m[2] ?? 1), 1) - 1, line.to);
+      view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    }
+    view.focus();
+  }
+
   private goToLine(n: number) {
     const v = this.view;
     if (!v) return;
@@ -1730,6 +1771,14 @@ class AppStore {
     });
   }
 
+  /** A question answered by typing; null when cancelled. */
+  ask(o: { title: string; placeholder: string; value: string; confirmLabel: string }): Promise<string | null> {
+    this.closeModal(null);
+    return new Promise((resolve) => {
+      this.modal = { kind: "input", ...o, resolve };
+    });
+  }
+
   /** A question with its own buttons, plus Cancel (null). */
   choose(o: { title: string; body: string; choices: Choice[] }): Promise<string | null> {
     this.closeModal(null);
@@ -1794,6 +1843,35 @@ class AppStore {
     }
     for (const [path, doc] of this.docs) if (path !== this.active) doc.state = update(doc.state);
     for (const [path, st] of this.splitStates) this.splitStates.set(path, update(st));
+  }
+
+  setLineNumbers(on: boolean) {
+    this.lineNumbers = on;
+    localStorage.setItem(LINE_NUMBERS_KEY, String(on));
+    setNumbersDefault(on);
+    this.updateEditors(refreshNumbers);
+  }
+
+  toggleLineNumbers() {
+    this.setLineNumbers(!this.lineNumbers);
+  }
+
+  setWrapCode(on: boolean) {
+    this.wrapCode = on;
+    localStorage.setItem(WRAP_KEY, String(on));
+    setWrapDefault(on);
+    this.updateEditors(refreshWrap);
+  }
+
+  toggleWrapCode() {
+    this.setWrapCode(!this.wrapCode);
+  }
+
+  /** Format JSON or Minify JSON from the menu; says what's wrong when the JSON isn't valid. */
+  formatJson(view: EditorView, minify = false) {
+    const problem = formatJson(view, minify);
+    if (problem) this.fail(problem);
+    view.focus();
   }
 
   /** Sets what code files show; picked in Settings unless `fromHotkey`. */

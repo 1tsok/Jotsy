@@ -32,6 +32,7 @@
 
   // Edit link fields, filled from the link when the dialog opens.
   let linkText = $state("");
+  let inputValue = $state("");
   let linkUrl = $state("");
   let linkOk = $derived(/^https?:\/\/\S+$/.test(linkUrl.trim()));
 
@@ -59,6 +60,7 @@
       query = "";
       index = 0;
     }
+    if (app.modal?.kind === "input") inputValue = app.modal.value;
     if (app.modal?.kind === "link") {
       linkText = app.modal.text;
       linkUrl = app.modal.url;
@@ -180,6 +182,24 @@
           <button class="btn primary" disabled={!shotRange} onclick={() => shotRange && app.closeModal(shotRange)}>
             Insert
           </button>
+        </div>
+      {:else if app.modal.kind === "input"}
+        <h2>{app.modal.title}</h2>
+        <input
+          type="text"
+          placeholder={app.modal.placeholder}
+          bind:value={inputValue}
+          onkeydown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              app.closeModal(inputValue);
+            }
+          }}
+          use:focusOnMount
+        />
+        <div class="buttons">
+          <button class="btn" onclick={() => app.closeModal(null)}>Cancel</button>
+          <button class="btn primary" onclick={() => app.closeModal(inputValue)}>{app.modal.confirmLabel}</button>
         </div>
       {:else if app.modal.kind === "link"}
         <h2>Edit link</h2>

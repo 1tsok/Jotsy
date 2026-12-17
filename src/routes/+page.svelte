@@ -87,6 +87,9 @@
     settings: () => (app.settingsOpen = true),
     whitespace: () => app.toggleWhitespace(),
     trimWhitespace: () => app.trimWhitespace(),
+    lineNumbers: () => app.toggleLineNumbers(),
+    wordWrap: () => app.toggleWrapCode(),
+    goToLine: () => app.askGoToLine(),
   };
 
   function stepTab(step: number) {
