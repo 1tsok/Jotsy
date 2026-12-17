@@ -53,6 +53,8 @@ pub fn run() {
             vault::write_note,
             vault::file_format,
             vault::set_file_format,
+            vault::preview_encodings,
+            vault::reopen_with_encoding,
             vault::create_note,
             vault::create_folder,
             vault::rename_entry,

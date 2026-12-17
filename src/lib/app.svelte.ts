@@ -1,7 +1,7 @@
 // Global app state (Svelte 5 runes). One instance per window, imported by components.
 
 import { tick } from "svelte";
-import { EditorState, type StateEffect, type Transaction } from "@codemirror/state";
+import { EditorState, Transaction, type StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   api,
@@ -25,7 +25,7 @@ import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
 import { isNewer, type Release } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
-import type { FileFormat } from "./fileformat";
+import { encodingLabel, REOPEN_CHOICES, sameEncoding, type FileFormat } from "./fileformat";
 import {
   chooseIndent,
   indentIn,
@@ -1204,10 +1204,12 @@ class AppStore {
   }
 
   /** Replaces a loaded document's text (keeps undo history). */
-  private replaceDoc(path: string, text: string) {
+  /** `fresh`: the old text was misread, so undo must not bring it back. */
+  private replaceDoc(path: string, text: string, fresh = false) {
     const doc = this.docs.get(path);
     if (!doc) return;
-    const spec = (len: number) => ({ changes: { from: 0, to: len, insert: text }, annotations: syncAnnotation.of(true) });
+    const annotations = [syncAnnotation.of(true), ...(fresh ? [Transaction.addToHistory.of(false)] : [])];
+    const spec = (len: number) => ({ changes: { from: 0, to: len, insert: text }, annotations });
     if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
     else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
     if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state.doc.length));
@@ -1515,6 +1517,39 @@ class AppStore {
       },
       (e) => this.fail(e),
     );
+  }
+
+  /**
+   * Reopen with encoding: shows how the active file's text reads in each encoding, then reads
+   * it again in the one picked. The file isn't changed; its edits are saved first.
+   */
+  async reopenWithEncoding() {
+    const path = this.active;
+    const now = this.format;
+    if (!path || !now) return;
+    await this.flushOne(path);
+    if (this.failed.has(path)) {
+      this.fail("Save or undo your edits first: they couldn't be saved in this encoding.");
+      return;
+    }
+    try {
+      const samples = await api.previewEncodings(path, REOPEN_CHOICES);
+      // Readable ones first, in the menu's order; the current one says so.
+      const options = [...samples.filter((s) => s.sample !== null), ...samples.filter((s) => s.sample === null)].map((s) => ({
+        value: s.encoding,
+        label: encodingLabel(s.encoding, false) + (sameEncoding({ encoding: s.encoding, bom: false }, { ...now, bom: false }) ? " (current)" : ""),
+        hint: s.sample === null ? "Can't read this file" : s.sample || "No text",
+      }));
+      const encoding = await this.pick({ title: "Reopen with encoding", placeholder: "Search encodings", options });
+      if (!encoding || this.active !== path) return;
+      const text = await api.reopenWithEncoding(path, encoding);
+      this.replaceDoc(path, text, true);
+      this.format = await api.fileFormat(path);
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.view?.focus();
+    }
   }
 
   /**

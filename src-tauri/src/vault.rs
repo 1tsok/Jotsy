@@ -581,6 +581,44 @@ pub fn file_format(app: AppHandle, state: State<VaultState>, path: String) -> Cm
     Ok(format.unwrap_or_default().info())
 }
 
+#[derive(Serialize)]
+pub struct EncodingSample {
+    encoding: String,
+    /// How the file's telling line reads in this encoding; None if it isn't text in it.
+    sample: Option<String>,
+}
+
+/// How `path` reads in each of `encodings`, to pick the right one when the guess was wrong.
+#[tauri::command]
+pub fn preview_encodings(
+    app: AppHandle,
+    state: State<VaultState>,
+    path: String,
+    encodings: Vec<String>,
+) -> CmdResult<Vec<EncodingSample>> {
+    let r = root(&app, &state)?;
+    let bytes = fs::read(resolve(&r, &state, &path)?).map_err(err)?;
+    Ok(encodings
+        .into_iter()
+        .map(|encoding| {
+            let sample = textfile::decode_as(&bytes, &encoding, None).ok().map(|(text, _)| textfile::sample(&text));
+            EncodingSample { encoding, sample }
+        })
+        .collect())
+}
+
+/// Reads `path` again as `encoding` and keeps that for saving. The file isn't changed.
+#[tauri::command]
+pub fn reopen_with_encoding(app: AppHandle, state: State<VaultState>, path: String, encoding: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    let file = resolve(&r, &state, &path)?;
+    let bytes = fs::read(&file).map_err(err)?;
+    let mut formats = state.formats.lock().map_err(err)?;
+    let (text, format) = textfile::decode_as(&bytes, &encoding, formats.get(&file).copied())?;
+    formats.insert(file, format);
+    Ok(text)
+}
+
 /// Saves `content` to `path` stored as `format` from now on. Nothing changes if it doesn't fit.
 #[tauri::command]
 pub fn set_file_format(

@@ -22,13 +22,13 @@ describe("file format", () => {
 
   it("checks the file's own format in the menu, offered or not", () => {
     const top = items(crlf);
-    expect(top.map((i) => i.label)).toEqual(["Windows (CRLF)", "Unix (LF)", "Encoding"]);
+    expect(top.map((i) => i.label)).toEqual(["Windows (CRLF)", "Unix (LF)", "Reopen with encoding…", "Save with encoding"]);
     expect(checked(top)).toEqual(["Windows (CRLF)"]);
-    expect(checked(top[2].submenu as MenuItem[])).toEqual(["UTF-8"]);
+    expect(checked(top[3].submenu as MenuItem[])).toEqual(["UTF-8"]);
 
     const old = items({ encoding: "IBM866", bom: false, eol: "cr" });
     expect(checked(old)).toEqual(["Classic Mac (CR)"]);
-    const encodings = old.find((i) => i.label === "Encoding")!.submenu as MenuItem[];
+    const encodings = old.find((i) => i.label === "Save with encoding")!.submenu as MenuItem[];
     expect(encodings.map((i) => i.label)).toEqual(["UTF-8", "UTF-8 with BOM", "UTF-16 LE", "Windows-1251", "CP866"]);
     expect(checked(encodings)).toEqual(["CP866"]);
   });
@@ -47,6 +47,21 @@ describe("file format", () => {
     expect(fail).toHaveBeenCalled();
     expect(app.format).toEqual({ ...crlf, eol: "lf" });
     expect(app.saveStatus).toBe("saved");
+  });
+
+  it("reopens with an encoding picked from samples of the text", async () => {
+    await api.writeNote("old.bat", "@echo off\necho Привіт\n");
+    await app.open("old.bat");
+    await vi.waitFor(() => expect(app.format).not.toBeNull());
+    const done = app.reopenWithEncoding();
+    await vi.waitFor(() => expect(app.modal?.kind).toBe("pick"));
+    const options = (app.modal as unknown as { options: { value: string; label: string; hint: string }[] }).options;
+    expect(options[0]).toEqual({ value: "UTF-8", label: "UTF-8 (current)", hint: "@echo off" });
+    expect(options.map((o) => o.label)).toContain("CP866");
+    app.closeModal("IBM866");
+    await done;
+    expect(app.format?.encoding).toBe("IBM866");
+    expect((app as unknown as { docText(p: string): string | null }).docText("old.bat")).toBe("@echo off\necho Привіт\n");
   });
 
   it("has no format for a note", async () => {

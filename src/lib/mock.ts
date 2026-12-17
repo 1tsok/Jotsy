@@ -81,6 +81,17 @@ export const mockApi = {
   readNote: async (path: string) => files.get(path) ?? "",
   writeNote: async (path: string, content: string) => void files.set(path, content),
   fileFormat: async (path: string): Promise<FileFormat> => formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" },
+  // The preview has no bytes: every encoding reads the text as it is, except UTF-16.
+  previewEncodings: async (path: string, encodings: string[]) =>
+    encodings.map((encoding) => ({
+      encoding,
+      sample: encoding.startsWith("UTF-16") ? null : ((files.get(path) ?? "").split("\n").find((l) => l.trim()) ?? "").trim().slice(0, 40),
+    })),
+  reopenWithEncoding: async (path: string, encoding: string) => {
+    const now = formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" as const };
+    formats.set(path, { ...now, encoding, bom: false });
+    return files.get(path) ?? "";
+  },
   setFileFormat: async (path: string, content: string, format: FileFormat) => {
     // Like windows-1251, the preview's stand-in for a legacy encoding has no arrows.
     if (format.encoding !== "UTF-8" && !format.encoding.startsWith("UTF-16") && /[^\u0000-\u04ff]/.test(content)) {

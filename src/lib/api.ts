@@ -72,6 +72,11 @@ const tauriApi = {
   /** Saves `content` stored as `format` from now on; fails, changing nothing, if the text doesn't fit it. */
   setFileFormat: (path: string, content: string, format: FileFormat) =>
     invoke<void>("set_file_format", { path, content, format }),
+  /** How the file reads in each encoding; `sample` is null where it isn't text in it. */
+  previewEncodings: (path: string, encodings: string[]) =>
+    invoke<{ encoding: string; sample: string | null }[]>("preview_encodings", { path, encodings }),
+  /** Reads the file again as `encoding`, which it keeps for saving. The file isn't changed. */
+  reopenWithEncoding: (path: string, encoding: string) => invoke<string>("reopen_with_encoding", { path, encoding }),
   createNote: (dir: string) => invoke<string>("create_note", { dir }),
   createFolder: (dir: string) => invoke<string>("create_folder", { dir }),
   renameEntry: (path: string, newName: string) => invoke<string>("rename_entry", { path, newName }),

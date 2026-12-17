@@ -26,6 +26,9 @@ export const ENCODING_CHOICES: { encoding: string; bom: boolean }[] = [
   { encoding: "windows-1251", bom: false },
 ];
 
+/** The encodings Reopen with encoding offers: Unicode, then the old ones Cyrillic and Western text came in. */
+export const REOPEN_CHOICES = ["UTF-8", "windows-1251", "IBM866", "KOI8-U", "KOI8-R", "windows-1252", "windows-1250"];
+
 const NAMES: Record<string, string> = {
   "UTF-8": "UTF-8",
   "UTF-16LE": "UTF-16 LE",

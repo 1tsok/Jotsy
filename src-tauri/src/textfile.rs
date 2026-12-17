@@ -86,6 +86,30 @@ pub fn decode(bytes: &[u8], known: Option<Format>) -> Result<(String, Format), S
     Ok((text, Format { encoding, bom, eol }))
 }
 
+/// The text of a file read as `label` (a WHATWG encoding name), when the guess was wrong.
+/// Fails if the bytes aren't text in that encoding, so a file can't be misread into damage.
+pub fn decode_as(bytes: &[u8], label: &str, known: Option<Format>) -> Result<(String, Format), String> {
+    let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| format!("Unknown encoding {label}."))?;
+    let (bom, body) = match Encoding::for_bom(bytes) {
+        Some((found, len)) if found == encoding => (true, &bytes[len..]),
+        _ => (false, bytes),
+    };
+    let text = strict(encoding, body).map_err(|_| format!("This file isn't {}.", encoding.name()))?;
+    let eol = eol_of(&text).or(known.map(|k| k.eol)).unwrap_or(Eol::Lf);
+    let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text };
+    Ok((text, Format { encoding, bom, eol }))
+}
+
+/// A line to tell encodings apart by: the first with non-ASCII letters, else the first with
+/// text, cut to about 40 characters.
+pub fn sample(text: &str) -> String {
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = lines().find(|l| !l.is_ascii()).or_else(|| lines().next()).unwrap_or("");
+    let start = line.find(|c: char| !c.is_ascii()).map_or(0, |i| line[..i].rfind(' ').map_or(0, |s| s + 1));
+    let cut: String = line[start..].chars().take(40).collect();
+    if cut.chars().count() < line[start..].chars().count() { format!("{cut}…") } else { cut }
+}
+
 /// The bytes to save `text` as. Fails if the file's encoding has no such character.
 pub fn encode(text: &str, format: Format) -> Result<Vec<u8>, String> {
     let text = match format.eol {
@@ -232,6 +256,28 @@ mod tests {
         assert_eq!(decode(&convert(&text, utf16).unwrap(), None).unwrap(), (text.clone(), utf16));
         assert!(convert("a → b", cp1251).unwrap_err().starts_with("Can't switch to windows-1251"));
         assert!(Format::from_info(&FormatInfo { encoding: "nope".into(), bom: false, eol: "lf".into() }).is_err());
+    }
+
+    #[test]
+    fn reads_as_another_encoding() {
+        let bytes = cp(WINDOWS_1251, UK);
+        let (_, guessed) = decode(&bytes, None).unwrap();
+        let (text, format) = decode_as(&bytes, "windows-1251", Some(guessed)).unwrap();
+        assert_eq!((text.as_str(), format.encoding, format.eol), (UK.replace("\r\n", "\n").as_str(), WINDOWS_1251, Eol::CrLf));
+        assert_eq!(encode(&text, format).unwrap(), bytes);
+        assert!(decode_as(&bytes, "UTF-8", None).unwrap_err().contains("isn't UTF-8"));
+        let (koi, _) = decode_as(&bytes, "KOI8-U", None).unwrap();
+        assert_ne!(koi, text);
+        let utf8_bom = [b"\xef\xbb\xbf".as_slice(), UK.as_bytes()].concat();
+        assert!(decode_as(&utf8_bom, "UTF-8", None).unwrap().1.bom);
+    }
+
+    #[test]
+    fn samples_the_telling_line() {
+        assert_eq!(sample("import os\n\n# Привіт, світ\n"), "Привіт, світ");
+        assert_eq!(sample("x = 'abc'  # готово\n"), "готово");
+        assert_eq!(sample("\n  plain text\n"), "plain text");
+        assert_eq!(sample(&format!("# {}", "ї".repeat(50))), format!("{}…", "ї".repeat(40)));
     }
 
     #[test]

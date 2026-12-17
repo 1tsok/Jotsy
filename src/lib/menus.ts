@@ -80,6 +80,7 @@ import {
   Replace,
   CornerDownLeft,
   Languages,
+  FileSearch,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
 import { isCode, trimTrailing, INDENT_SIZES, type Indent } from "./codefile";
@@ -347,8 +348,9 @@ export function formatMenu(now: FileFormat): MenuEntry[] {
   return [
     ...eols.map(({ eol, label }) => ({ label, icon: CornerDownLeft, checked: now.eol === eol, action: set({ ...now, eol }) })),
     "sep",
+    { label: "Reopen with encoding…", icon: FileSearch, action: () => app.reopenWithEncoding() },
     {
-      label: "Encoding",
+      label: "Save with encoding",
       icon: Languages,
       submenu: encodings.map((c) => ({
         label: encodingLabel(c.encoding, c.bom),
