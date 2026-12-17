@@ -14,7 +14,7 @@ const defs = {
   nextTab: { label: "Next tab", key: "Ctrl+Tab" },
   prevTab: { label: "Previous tab", key: "Ctrl+Shift+Tab" },
   openFile: { label: "Open file…", key: "Ctrl+O" },
-  save: { label: "Save now", key: "Ctrl+S" },
+  save: { label: "Save", key: "Ctrl+S" },
   saveAs: { label: "Save as…", key: "Ctrl+Shift+S" },
   rename: { label: "Rename the selected item", key: "F2" },
   bold: { label: "Bold", key: "Ctrl+B" },

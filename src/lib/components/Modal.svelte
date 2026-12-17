@@ -137,6 +137,19 @@
             {app.modal.confirmLabel}
           </button>
         </div>
+      {:else if app.modal.kind === "choose"}
+        <h2>{app.modal.title}</h2>
+        <p>{app.modal.body}</p>
+        <div class="buttons">
+          <button class="btn" onclick={() => app.closeModal(null)}>Cancel</button>
+          {#each app.modal.choices as c (c.value)}
+            {#if c.primary}
+              <button class="btn primary" use:focusOnMount onclick={() => app.closeModal(c.value)}>{c.label}</button>
+            {:else}
+              <button class="btn" onclick={() => app.closeModal(c.value)}>{c.label}</button>
+            {/if}
+          {/each}
+        </div>
       {:else if app.modal.kind === "shots"}
         <h2>Shots list</h2>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

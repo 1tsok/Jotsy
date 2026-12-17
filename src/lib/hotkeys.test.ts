@@ -64,7 +64,7 @@ describe("hotkeys", () => {
     // Its default went to another command meanwhile.
     hotkeys.clear("bold");
     hotkeys.assign("save", "Ctrl+B");
-    expect(hotkeys.reset("bold")).toContain("Save now");
+    expect(hotkeys.reset("bold")).toContain("“Save”");
   });
 });
 

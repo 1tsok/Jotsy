@@ -106,7 +106,11 @@
           {formatLabel(app.format)}
         </button>
       {/if}
-      <span class:err={app.saveStatus === "error"}>{saveLabel}</span>
+      {#if app.active && app.unsaved.has(app.active)}
+        <span title={hotkeys.hint("Save", "save")}>Unsaved</span>
+      {:else}
+        <span class:err={app.saveStatus === "error"}>{saveLabel}</span>
+      {/if}
     {/if}
   </footer>
 </section>

@@ -8,7 +8,7 @@
 //! The frontend can never reach an arbitrary absolute path on its own.
 
 use crate::textfile::{self, Format, FormatInfo};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
@@ -30,6 +30,8 @@ const EXT_PREFIX: &str = "ext:";
 /// In the app's data folder: the outside files picked so far, so their tabs can reopen after a
 /// restart. Only this side writes it; the frontend can drop files from it but never add one.
 const OUTSIDE_FILES: &str = "outside-files.json";
+/// Folder in the app's data for code files' unsaved edits, kept until Jotsy starts again.
+const UNSAVED: &str = "unsaved";
 /// Vault-root folder holding every pasted or inserted image. Hidden from the tree; notes link
 /// to its files by name alone (`![](20261210-143012-a1b2c3.png)`), so moving or renaming a
 /// note never breaks a link.
@@ -568,6 +570,51 @@ fn write_whole(target: &Path, bytes: Vec<u8>) -> CmdResult<()> {
     fs::rename(&tmp, target).map_err(err)
 }
 
+/// A code file's edits that weren't saved when Jotsy closed.
+#[derive(Serialize, Deserialize)]
+pub struct Unsaved {
+    path: String,
+    text: String,
+}
+
+fn unsaved_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(app.path().app_local_data_dir().map_err(err)?.join(UNSAVED))
+}
+
+/// The backup's file name: FNV-1a of the path id, the same on every run.
+fn unsaved_name(path: &str) -> String {
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}.json")
+}
+
+/// Keeps `text`, a code file's unsaved edits, until Jotsy starts again; None forgets them.
+#[tauri::command]
+pub fn keep_unsaved(app: AppHandle, path: String, text: Option<String>) -> CmdResult<()> {
+    let dir = unsaved_dir(&app)?;
+    let file = dir.join(unsaved_name(&path));
+    match text {
+        Some(text) => {
+            fs::create_dir_all(&dir).map_err(err)?;
+            write_whole(&file, serde_json::to_vec(&Unsaved { path, text }).map_err(err)?)
+        }
+        None => match fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(err(e)),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The unsaved edits kept from the last run. A backup that can't be read is skipped.
+#[tauri::command]
+pub fn unsaved_files(app: AppHandle) -> CmdResult<Vec<Unsaved>> {
+    let Ok(entries) = fs::read_dir(unsaved_dir(&app)?) else { return Ok(Vec::new()) };
+    Ok(entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_slice(&fs::read(e.path()).ok()?).ok())
+        .collect())
+}
+
 /// How `path` is stored: encoding, byte order mark and line endings.
 #[tauri::command]
 pub fn file_format(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<FormatInfo> {
@@ -943,4 +990,16 @@ pub fn open_url(url: String) -> CmdResult<()> {
         .spawn()
         .map(|_| ())
         .map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_backups_the_same_every_run() {
+        assert_eq!(unsaved_name("ext:C:/a.py"), unsaved_name("ext:C:/a.py"));
+        assert_ne!(unsaved_name("ext:C:/a.py"), unsaved_name("ext:C:/b.py"));
+        assert_eq!(unsaved_name(""), "cbf29ce484222325.json");
+    }
 }
