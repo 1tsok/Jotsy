@@ -843,14 +843,22 @@ pub fn reveal_in_explorer(app: AppHandle, state: State<VaultState>, path: String
     cmd.spawn().map(|_| ()).map_err(err)
 }
 
+/// The extensions the Open dialog shows first: notes, then code.
+fn open_extensions() -> Vec<&'static str> {
+    NOTE_EXTENSIONS.iter().chain(CODE_EXTENSIONS).copied().collect()
+}
+
 /// Shows the Open dialog. Returns a path id, or None if cancelled.
 #[tauri::command]
 pub async fn pick_open_file(app: AppHandle, state: State<'_, VaultState>) -> CmdResult<Option<String>> {
     let r = root(&app, &state)?;
+    // The first filter is the one shown: everything Jotsy opens, notes and code alike.
     let picked = app
         .dialog()
         .file()
-        .add_filter("Notes", &["md", "txt", "markdown"])
+        .add_filter("Notes and code", &open_extensions())
+        .add_filter("Notes", NOTE_EXTENSIONS)
+        .add_filter("Code", CODE_EXTENSIONS)
         .add_filter("All files", &["*"])
         .set_directory(&r)
         .blocking_pick_file();
@@ -1032,6 +1040,16 @@ pub fn open_url(url: String) -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_notes_and_code_first() {
+        let exts = open_extensions();
+        for e in ["md", "txt", "json", "py", "yaml", "log"] {
+            assert!(exts.contains(&e), "{e}");
+        }
+        assert!(!exts.contains(&"exe") && !exts.contains(&"png"));
+        assert_eq!(exts.len(), NOTE_EXTENSIONS.len() + CODE_EXTENSIONS.len());
+    }
 
     #[test]
     fn finds_a_root_editorconfig() {
