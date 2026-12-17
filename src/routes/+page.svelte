@@ -85,6 +85,7 @@
     focusTree: () => app.focusTree(),
     toggleSidebar: () => (app.sidebarOpen = !app.sidebarOpen),
     settings: () => (app.settingsOpen = true),
+    whitespace: () => app.toggleWhitespace(),
   };
 
   function stepTab(step: number) {

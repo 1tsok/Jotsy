@@ -2,7 +2,7 @@
 // type, with none of the Markdown preview, keys or menus, which would garble them.
 
 import { Compartment, EditorState, Facet, StateEffect, type ChangeSpec, type Extension } from "@codemirror/state";
-import { EditorView, ViewPlugin } from "@codemirror/view";
+import { EditorView, ViewPlugin, highlightTrailingWhitespace, highlightWhitespace } from "@codemirror/view";
 import { indentUnit } from "@codemirror/language";
 import { invertedEffects } from "@codemirror/commands";
 import { fileLanguage } from "./codelang";
@@ -122,6 +122,40 @@ export function reindent(state: EditorState, to: Indent): ChangeSpec[] {
   return changes;
 }
 
+// ---------- Whitespace ----------
+
+/** Which whitespace code files show: none, only spaces and tabs at line ends, or all of it. */
+export type Whitespace = "off" | "trailing" | "all";
+
+let whitespace: Whitespace = "off";
+const whitespaceConf = new Compartment();
+
+// Doubled classes outrank CodeMirror's own look for these.
+const whitespaceLook = EditorView.theme({
+  ".cm-highlightSpace.cm-highlightSpace": {
+    background: "radial-gradient(circle at 50% 55%, var(--text-3) 18%, transparent 0) no-repeat",
+    backgroundSize: ".4em",
+    backgroundPosition: "calc(min(50%, 0px)) center",
+  },
+  ".cm-trailingSpace.cm-trailingSpace": { backgroundColor: "color-mix(in srgb, var(--danger) 22%, transparent)" },
+});
+
+const whitespaceExt = (w: Whitespace): Extension =>
+  w === "all"
+    ? [highlightWhitespace(), highlightTrailingWhitespace(), whitespaceLook]
+    : w === "trailing"
+      ? [highlightTrailingWhitespace(), whitespaceLook]
+      : [];
+
+/** Sets what code files show; see `refreshWhitespace` for files already open. */
+export function setWhitespace(w: Whitespace) {
+  whitespace = w;
+}
+
+/** Shows the current whitespace setting in a code file; null for a note. */
+export const refreshWhitespace = (state: EditorState): StateEffect<unknown> | null =>
+  isCode(state) ? whitespaceConf.reconfigure(whitespaceExt(whitespace)) : null;
+
 // ---------- Setup ----------
 
 const codeLook = EditorView.theme({
@@ -151,6 +185,7 @@ export function codeFile(name: string, text: string): Extension {
     codeFacet.of(true),
     indentConf.of(startIndent(text)),
     indentPicking,
+    whitespaceConf.of(whitespaceExt(whitespace)),
     language.of(ready ?? []),
     loader,
     codeLook,

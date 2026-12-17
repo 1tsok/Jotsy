@@ -5,7 +5,7 @@ import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { redo, undo } from "@codemirror/commands";
 import { getIndentUnit, indentUnit, language } from "@codemirror/language";
 import { createState } from "./editor";
-import { chooseIndent, detectIndent, indentIn, isCode, refreshIndent, reindent } from "./codefile";
+import { chooseIndent, detectIndent, indentIn, isCode, refreshIndent, refreshWhitespace, reindent } from "./codefile";
 import { api, fileKind } from "./api";
 import { app } from "./app.svelte";
 import { editorMenu } from "./menus";
@@ -111,6 +111,41 @@ describe("a code file", () => {
       redo(view);
       expect(view.state.doc.toString()).toBe("a {\n\tb\n}\n");
       expect(indentIn(view.state)).toEqual(tabs);
+    });
+  });
+
+  describe("whitespace", () => {
+    afterEach(() => app.setWhitespace("off"));
+    const marks = () =>
+      ["cm-highlightSpace", "cm-highlightTab", "cm-trailingSpace"].filter((c) => view.contentDOM.querySelector("." + c));
+    const TEXT = "a = 1  \n\tb\n";
+
+    it("shows none, trailing or all of it in code", () => {
+      open("a.py", TEXT);
+      expect(marks()).toEqual([]);
+      for (const [mode, shown] of [["trailing", ["cm-trailingSpace"]], ["all", ["cm-highlightSpace", "cm-highlightTab", "cm-trailingSpace"]], ["off", []]] as const) {
+        app.setWhitespace(mode);
+        view.dispatch({ effects: refreshWhitespace(view.state)! });
+        expect(marks()).toEqual(shown);
+      }
+    });
+
+    it("opens code with the setting on, and leaves notes alone", () => {
+      app.setWhitespace("all");
+      open("a.py", TEXT);
+      expect(marks()).toContain("cm-highlightTab");
+      view.destroy();
+      open("a.md", "- a  \n\tb\n");
+      expect(marks()).toEqual([]);
+      expect(refreshWhitespace(view.state)).toBeNull();
+    });
+
+    it("toggles back to the mode last shown", () => {
+      app.setWhitespace("trailing");
+      app.toggleWhitespace();
+      expect(app.whitespace).toBe("off");
+      app.toggleWhitespace();
+      expect(app.whitespace).toBe("trailing");
     });
   });
 

@@ -11,7 +11,8 @@
   import { app, type Theme } from "$lib/app.svelte";
   import { api } from "$lib/api";
   import { ACCENTS } from "$lib/accents";
-  import { INDENT_SIZES } from "$lib/codefile";
+  import { INDENT_SIZES, type Whitespace } from "$lib/codefile";
+  import { hotkeys } from "$lib/hotkeys.svelte";
   import HotkeySettings from "./HotkeySettings.svelte";
 
   const sections: { id: Section; label: string; icon: Component<{ size?: number; strokeWidth?: number }> }[] = [
@@ -25,6 +26,12 @@
   function show(id: Section) {
     section = lastSection = id;
   }
+
+  const whitespaceModes: { value: Whitespace; label: string }[] = [
+    { value: "off", label: "Off" },
+    { value: "trailing", label: "Trailing" },
+    { value: "all", label: "All" },
+  ];
 
   const themes: { value: Theme; label: string }[] = [
     { value: "system", label: "System" },
@@ -125,6 +132,22 @@
             {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
               <button role="radio" aria-checked={app.indentDefaults.detect === o.on} class:on={app.indentDefaults.detect === o.on} onclick={() => app.setIndentDefaults({ detect: o.on })}>
                 {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Show whitespace</span>
+            <span class="hint">
+              In code files: dots for spaces, arrows for tabs. Trailing marks only spaces at line ends.
+              {#if hotkeys.key("whitespace")}Toggle with {hotkeys.key("whitespace")}.{/if}
+            </span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Show whitespace">
+            {#each whitespaceModes as m}
+              <button role="radio" aria-checked={app.whitespace === m.value} class:on={app.whitespace === m.value} onclick={() => app.setWhitespace(m.value)}>
+                {m.label}
               </button>
             {/each}
           </div>

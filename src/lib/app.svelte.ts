@@ -1,7 +1,7 @@
 // Global app state (Svelte 5 runes). One instance per window, imported by components.
 
 import { tick } from "svelte";
-import { EditorState, type Transaction } from "@codemirror/state";
+import { EditorState, type StateEffect, type Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   api,
@@ -26,7 +26,19 @@ import { calloutTypeMenu } from "./menus";
 import { isNewer, type Release } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
 import type { FileFormat } from "./fileformat";
-import { chooseIndent, indentIn, refreshIndent, reindent, setIndentDefaults, INDENT_SIZES, type Indent, type IndentDefaults } from "./codefile";
+import {
+  chooseIndent,
+  indentIn,
+  refreshIndent,
+  refreshWhitespace,
+  reindent,
+  setIndentDefaults,
+  setWhitespace,
+  INDENT_SIZES,
+  type Indent,
+  type IndentDefaults,
+  type Whitespace,
+} from "./codefile";
 
 export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
@@ -70,6 +82,19 @@ interface Session {
 
 const SESSION_KEY = "jotsy.session";
 const INDENT_KEY = "jotsy.indent";
+const WHITESPACE_KEY = "jotsy.whitespace";
+/** The mode the hotkey turns whitespace back on to. */
+const WHITESPACE_SHOWN_KEY = "jotsy.whitespaceShown";
+
+const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "all";
+
+/** The saved whitespace setting, handed to the editor before any file opens. */
+function loadWhitespace(): Whitespace {
+  const saved = localStorage.getItem(WHITESPACE_KEY);
+  const w = isWhitespace(saved) ? saved : "off";
+  setWhitespace(w);
+  return w;
+}
 
 /** The saved indent defaults for code files, handed to the editor before any file opens. */
 function loadIndentDefaults(): IndentDefaults {
@@ -141,6 +166,8 @@ class AppStore {
   format = $state<FileFormat | null>(null);
   /** What code files indent with unless they say otherwise (Settings → Editor). */
   indentDefaults = $state(loadIndentDefaults());
+  /** Which whitespace code files show (Settings → Editor, or the hotkey). */
+  whitespace = $state(loadWhitespace());
   done = $state({ done: 0, total: 0 });
 
   // Overlays
@@ -1369,16 +1396,35 @@ class AppStore {
     this.indentDefaults = { ...this.indentDefaults, ...patch };
     localStorage.setItem(INDENT_KEY, JSON.stringify(this.indentDefaults));
     setIndentDefaults(this.indentDefaults);
-    const refresh = (st: EditorState) => {
-      const effect = refreshIndent(st);
+    this.updateEditors(refreshIndent);
+  }
+
+  /** Applies `effectFor` to every editor state: shown, kept for a tab or for the split pane. */
+  private updateEditors(effectFor: (st: EditorState) => StateEffect<unknown> | null) {
+    const update = (st: EditorState) => {
+      const effect = effectFor(st);
       return effect ? st.update({ effects: effect }).state : st;
     };
     for (const v of [this.view, this.splitView]) {
-      const effect = v && refreshIndent(v.state);
+      const effect = v && effectFor(v.state);
       if (effect) v.dispatch({ effects: effect });
     }
-    for (const [path, doc] of this.docs) if (path !== this.active) doc.state = refresh(doc.state);
-    for (const [path, st] of this.splitStates) this.splitStates.set(path, refresh(st));
+    for (const [path, doc] of this.docs) if (path !== this.active) doc.state = update(doc.state);
+    for (const [path, st] of this.splitStates) this.splitStates.set(path, update(st));
+  }
+
+  setWhitespace(w: Whitespace) {
+    this.whitespace = w;
+    localStorage.setItem(WHITESPACE_KEY, w);
+    if (w !== "off") localStorage.setItem(WHITESPACE_SHOWN_KEY, w);
+    setWhitespace(w);
+    this.updateEditors(refreshWhitespace);
+  }
+
+  /** The hotkey: hides whitespace, or shows it again the way it was last shown. */
+  toggleWhitespace() {
+    const shown = localStorage.getItem(WHITESPACE_SHOWN_KEY);
+    this.setWhitespace(this.whitespace !== "off" ? "off" : isWhitespace(shown) && shown !== "off" ? shown : "all");
   }
 
   /**
