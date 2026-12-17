@@ -72,6 +72,7 @@ export const mockApi = {
   },
   revealAttachment: async (_name: string) => {},
   openUrl: async (url: string) => void window.open(url, "_blank", "noopener"),
+  openDefaultApps: async () => {},
   latestRelease: async () => null as Release | null,
   unusedAttachments: async () => {
     const text = [...files.values()].join("\n");

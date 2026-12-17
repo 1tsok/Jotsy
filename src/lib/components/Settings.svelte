@@ -102,6 +102,13 @@
           </div>
           <button class="btn" onclick={() => app.reveal("")}>Open</button>
         </div>
+        <div class="field">
+          <div class="text">
+            <span>Default editor</span>
+            <span class="hint">Windows decides which app opens each file type. Any file also has “Edit with Jotsy” in Explorer.</span>
+          </div>
+          <button class="btn" onclick={() => void api.openDefaultApps().catch((e) => app.fail(e))}>Choose in Windows…</button>
+        </div>
       {:else if section === "editor"}
         <div class="field">
           <div class="text">

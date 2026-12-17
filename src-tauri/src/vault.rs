@@ -843,14 +843,22 @@ pub fn reveal_in_explorer(app: AppHandle, state: State<VaultState>, path: String
     cmd.spawn().map(|_| ()).map_err(err)
 }
 
+/// The extensions the Open dialog shows first: notes, then code.
+fn open_extensions() -> Vec<&'static str> {
+    NOTE_EXTENSIONS.iter().chain(CODE_EXTENSIONS).copied().collect()
+}
+
 /// Shows the Open dialog. Returns a path id, or None if cancelled.
 #[tauri::command]
 pub async fn pick_open_file(app: AppHandle, state: State<'_, VaultState>) -> CmdResult<Option<String>> {
     let r = root(&app, &state)?;
+    // The first filter is the one shown: everything Jotsy opens, notes and code alike.
     let picked = app
         .dialog()
         .file()
-        .add_filter("Notes", &["md", "txt", "markdown"])
+        .add_filter("Notes and code", &open_extensions())
+        .add_filter("Notes", NOTE_EXTENSIONS)
+        .add_filter("Code", CODE_EXTENSIONS)
         .add_filter("All files", &["*"])
         .set_directory(&r)
         .blocking_pick_file();
@@ -1029,9 +1037,49 @@ pub fn open_url(url: String) -> CmdResult<()> {
         .map_err(err)
 }
 
+/// Opens Windows' Default apps page for Jotsy, where each file type can be given to it: an app
+/// can't make itself the default. The installer registers Jotsy for the user or the machine.
+#[tauri::command]
+pub fn open_default_apps() -> CmdResult<()> {
+    let for_user = std::process::Command::new("reg")
+        .args(["query", r"HKCU\Software\RegisteredApplications", "/v", "Jotsy"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let uri = if for_user {
+        "ms-settings:defaultapps?registeredAppUser=Jotsy"
+    } else {
+        "ms-settings:defaultapps?registeredAppMachine=Jotsy"
+    };
+    // Through the shell, as a link: Explorer given this URI opens Documents instead.
+    std::process::Command::new("rundll32")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(uri)
+        .spawn()
+        .map(|_| ())
+        .map_err(err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_offers_every_type_the_tree_shows() {
+        let hooks = include_str!("../windows/hooks.nsh");
+        for e in open_extensions() {
+            assert!(hooks.contains(&format!("${{DO}} \"{e}\"")), "hooks.nsh lacks {e}");
+        }
+    }
+
+    #[test]
+    fn opens_notes_and_code_first() {
+        let exts = open_extensions();
+        for e in ["md", "txt", "json", "py", "yaml", "log"] {
+            assert!(exts.contains(&e), "{e}");
+        }
+        assert!(!exts.contains(&"exe") && !exts.contains(&"png"));
+        assert_eq!(exts.len(), NOTE_EXTENSIONS.len() + CODE_EXTENSIONS.len());
+    }
 
     #[test]
     fn finds_a_root_editorconfig() {
