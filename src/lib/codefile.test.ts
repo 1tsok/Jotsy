@@ -253,6 +253,17 @@ describe("a code file", () => {
       }
     });
 
+    it("shows only the selected spaces and tabs in selection mode", () => {
+      app.setWhitespace("selection");
+      open("a.py", "a = 1\n\tb = 2\n");
+      expect(marks()).toEqual([]);
+      view.dispatch({ selection: { anchor: 6, head: 10 } });
+      const spaces = view.contentDOM.querySelectorAll(".cm-highlightSpace").length;
+      expect([marks(), spaces]).toEqual([["cm-highlightSpace", "cm-highlightTab"], 1]);
+      view.dispatch({ selection: { anchor: 0 } });
+      expect(marks()).toEqual([]);
+    });
+
     it("opens code with the setting on, and leaves notes alone", () => {
       app.setWhitespace("all");
       open("a.py", TEXT);
@@ -264,16 +275,17 @@ describe("a code file", () => {
     });
 
     it("shows all of it with the hotkey, then goes back to the setting", () => {
-      for (const setting of ["off", "trailing"] as const) {
+      for (const setting of ["off", "trailing", "selection"] as const) {
         app.setWhitespace(setting);
         app.toggleWhitespace();
         expect(app.whitespace).toBe("all");
         app.toggleWhitespace();
         expect(app.whitespace).toBe(setting);
       }
+      // Set to "all" in Settings: the hotkey goes to the default, dots in the selection.
       app.setWhitespace("all");
       app.toggleWhitespace();
-      expect(app.whitespace).toBe("off");
+      expect(app.whitespace).toBe("selection");
       app.toggleWhitespace();
       expect(app.whitespace).toBe("all");
     });

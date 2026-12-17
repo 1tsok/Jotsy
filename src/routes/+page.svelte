@@ -77,6 +77,7 @@
     nextTab: () => stepTab(1),
     prevTab: () => stepTab(-1),
     openFile: () => app.openFile(),
+    quickOpen: () => void app.quickOpen(),
     save: () => app.saveNow(),
     saveAs: () => app.saveAs(),
     searchNotes: () => {

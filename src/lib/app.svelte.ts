@@ -18,6 +18,7 @@ import {
   type SearchHit,
   type DropResult,
 } from "./api";
+import { refreshChanges } from "./changemarks";
 import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
 import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
@@ -61,6 +62,24 @@ export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
 
 const SAVE_DELAY_MS = 500;
+/** A Map that says when an entry is set or deleted. */
+class WatchedMap<K, V> extends Map<K, V> {
+  constructor(private readonly onChange: (key: K) => void) {
+    super();
+  }
+  set(key: K, value: V) {
+    super.set(key, value);
+    // Map's constructor calls set before onChange exists.
+    this.onChange?.(key);
+    return this;
+  }
+  delete(key: K) {
+    const had = super.delete(key);
+    if (had) this.onChange(key);
+    return had;
+  }
+}
+
 const DISK_PREFIX = "disk:";
 /** How many closed tabs Ctrl+Shift+T can bring back. */
 const MAX_CLOSED_TABS = 20;
@@ -146,12 +165,12 @@ function loadFlag(key: string, fallback: boolean, apply: (on: boolean) => void):
   return on;
 }
 
-const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "all";
+const isWhitespace = (v: unknown): v is Whitespace => v === "off" || v === "trailing" || v === "selection" || v === "all";
 
 /** The saved whitespace setting, handed to the editor before any file opens. */
 function loadWhitespace(): Whitespace {
   const saved = localStorage.getItem(WHITESPACE_KEY);
-  const w = isWhitespace(saved) ? saved : "off";
+  const w = isWhitespace(saved) ? saved : "selection";
   setWhitespace(w);
   return w;
 }
@@ -270,7 +289,17 @@ class AppStore {
   /** Notes whose last save failed: their edits are still only in memory, and flush retries them. */
   private failed = new Set<string>();
   /** Code files: their text on disk, as last read or written; null if the file isn't on disk. */
-  private savedText = new Map<string, string | null>();
+  /** Changing it redraws the file's change marks, which are worked out against it. */
+  private savedText = new WatchedMap<string, string | null>((path) => this.refreshChangeMarks(path));
+
+  private refreshChangeMarks(path: string) {
+    // Later: the saved text can change while an editor is in the middle of an update.
+    queueMicrotask(() => {
+      const effects = refreshChanges.of(null);
+      if (this.view && this.active === path) this.view.dispatch({ effects });
+      if (this.splitView && this.splitPath === path) this.splitView.dispatch({ effects });
+    });
+  }
   /** Code files with edits not saved yet: they're saved on Ctrl+S only. Marks their tabs. */
   unsaved = new SvelteSet<string>();
   /**
@@ -1051,6 +1080,41 @@ class AppStore {
     }
   }
 
+  /**
+   * Ctrl+P: any file by name. Open tabs first, then recent files from outside the vault,
+   * then every file in the vault.
+   */
+  async quickOpen() {
+    await this.loadRecent();
+    const RECENT = "\0recent:";
+    // Files outside the vault are "ext:" plus their absolute path.
+    const bare = (p: string) => (isExternal(p) ? p.slice(4) : p);
+    const where = (p: string) => {
+      const i = p.replace(/\\/g, "/").lastIndexOf("/");
+      return i < 0 ? "" : /^[a-z]:|^\//i.test(p) ? folderHint(p) : p.slice(0, i);
+    };
+    const seen = new Set<string>();
+    const options: PickOption[] = [];
+    const add = (value: string, id: string) => {
+      const path = bare(id);
+      const key = path.replace(/\\/g, "/").toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({ value, label: fileName(path), hint: where(path) });
+    };
+    for (const p of [...this.tabs, ...(this.splitTabs ?? [])]) if (!isDiskCopy(p)) add(p, p);
+    for (const abs of this.recent) add(RECENT + abs, abs);
+    const walk = (entries: Entry[]) => {
+      for (const e of entries) e.is_dir ? walk(e.children) : add(e.path, e.path);
+    };
+    walk(this.tree);
+    const picked = await this.pick({ title: "Go to file", placeholder: "Type a file name", options });
+    if (!picked) return;
+    if (picked.startsWith(RECENT)) await this.openRecent(picked.slice(RECENT.length));
+    else if (this.tabs.includes(picked)) await this.activate(picked);
+    else await this.open(picked, { newTab: true });
+  }
+
   /** "More recent files…": the whole list, searchable, with a way to clear it. */
   async pickRecent() {
     await this.loadRecent();
@@ -1451,6 +1515,7 @@ class AppStore {
     const doc: Doc = {
       ref,
       state: createState(text, {
+        savedText: () => this.savedText.get(ref.path),
         onChange: (t, local) => this.changed(ref.path, t, local),
         onCursor: (line, col) => {
           if (this.active === ref.path) this.cursor = { line, col };
@@ -1816,6 +1881,7 @@ class AppStore {
     // The document's own ref, so this state follows its note to a new path too.
     const ref = this.docs.get(path)?.ref ?? { path };
     const st = createState(text, {
+      savedText: () => this.savedText.get(ref.path),
       onChange: (t, local) => this.changed(ref.path, t, local),
       onCursor: () => {},
       onTransactions: (trs) => this.mirror(ref.path, trs, "split"),
@@ -2314,7 +2380,7 @@ class AppStore {
       this.setWhitespace("all", true);
     } else {
       const back = localStorage.getItem(WHITESPACE_BACK_KEY);
-      this.setWhitespace(isWhitespace(back) && back !== "all" ? back : "off", true);
+      this.setWhitespace(isWhitespace(back) && back !== "all" ? back : "selection", true);
     }
   }
 

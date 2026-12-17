@@ -30,6 +30,7 @@
   const whitespaceModes: { value: Whitespace; label: string }[] = [
     { value: "off", label: "Off" },
     { value: "trailing", label: "Trailing" },
+    { value: "selection", label: "Selection" },
     { value: "all", label: "All" },
   ];
 

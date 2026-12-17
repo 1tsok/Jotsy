@@ -11,13 +11,17 @@ import {
   StateEffect,
   countColumn,
   type Line,
+  type Range,
   type ChangeSpec,
   type Extension,
   type StateCommand,
 } from "@codemirror/state";
 import {
+  Decoration,
   EditorView,
   ViewPlugin,
+  type DecorationSet,
+  type ViewUpdate,
   crosshairCursor,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -28,6 +32,8 @@ import {
   rectangularSelection,
   type BlockInfo,
 } from "@codemirror/view";
+import { changeGutter } from "./changemarks";
+import { vscodeKeys } from "./vscodekeys";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
@@ -251,24 +257,65 @@ export function cleanUp(state: EditorState, opts: { trim: boolean; newline: Newl
 
 // ---------- Whitespace ----------
 
-/** Which whitespace code files show: none, only spaces and tabs at line ends, or all of it. */
-export type Whitespace = "off" | "trailing" | "all";
+/**
+ * Which whitespace code files show: none, only spaces and tabs at line ends, the spaces and
+ * tabs inside the selection (as VS Code does by default), or all of it.
+ */
+export type Whitespace = "off" | "trailing" | "selection" | "all";
 
-let whitespace: Whitespace = "off";
+let whitespace: Whitespace = "selection";
 const whitespaceConf = new Compartment();
 
 // Doubled classes outrank CodeMirror's own look for these.
 const whitespaceLook = EditorView.theme({
+  // A small faint dot in the middle of each space, as in VS Code.
   ".cm-highlightSpace.cm-highlightSpace": {
-    background: "radial-gradient(circle at 50% 55%, var(--text-3) 18%, transparent 0) no-repeat",
-    backgroundSize: ".4em",
-    backgroundPosition: "calc(min(50%, 0px)) center",
+    background:
+      "radial-gradient(circle at 50% 52%, color-mix(in srgb, var(--text-3) 70%, transparent) 1.1px, transparent 1.6px) no-repeat center / 100% 100%",
   },
   ".cm-trailingSpace.cm-trailingSpace": { backgroundColor: "color-mix(in srgb, var(--danger) 22%, transparent)" },
 });
 
+const selSpace = Decoration.mark({ class: "cm-highlightSpace" });
+const selTab = Decoration.mark({ class: "cm-highlightTab" });
+
+/** Spaces and tabs inside the selection, on the lines on screen. */
+function selectedWhitespace(view: EditorView): DecorationSet {
+  const marks: Range<Decoration>[] = [];
+  for (const r of view.state.selection.ranges) {
+    if (r.empty) continue;
+    for (const vis of view.visibleRanges) {
+      const from = Math.max(r.from, vis.from);
+      const to = Math.min(r.to, vis.to);
+      if (from >= to) continue;
+      const text = view.state.doc.sliceString(from, to);
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === " ") marks.push(selSpace.range(from + i, from + i + 1));
+        else if (ch === "\t") marks.push(selTab.range(from + i, from + i + 1));
+      }
+    }
+  }
+  return Decoration.set(marks, true);
+}
+
+const whitespaceInSelection = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = selectedWhitespace(view);
+    }
+    update(u: ViewUpdate) {
+      if (u.selectionSet || u.docChanged || u.viewportChanged) this.decorations = selectedWhitespace(u.view);
+    }
+  },
+  { decorations: (p) => p.decorations },
+);
+
 const whitespaceExt = (w: Whitespace): Extension =>
-  w === "all"
+  w === "selection"
+    ? [whitespaceInSelection, whitespaceLook]
+    : w === "all"
     ? [highlightWhitespace(), highlightTrailingWhitespace(), whitespaceLook]
     : w === "trailing"
       ? [highlightTrailingWhitespace(), whitespaceLook]
@@ -558,6 +605,9 @@ const codeLook = EditorView.theme({
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
   ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)" },
+  // Indent guides on the left edge of their column (the plugin draws them half a character in),
+  // and above the current line's highlight and the selection, as in VS Code.
+  ".cm-indent-markers::before": { left: "-0.5ch", zIndex: "0" },
   ".cm-foldGutter .cm-gutterElement": { display: "flex", alignItems: "center", justifyContent: "center", width: "14px", cursor: "pointer" },
   // Arrows show under the pointer; a folded block keeps its arrow.
   ".cm-fold-open": { opacity: "0", transition: "opacity 0.15s" },
@@ -596,6 +646,7 @@ export function codeFile(name: string, text: string): Extension {
     tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
     numbersConf.of(numbersExt(showNumbers)),
+    changeGutter,
     guidesConf.of(guidesExt(showGuides)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),
@@ -608,6 +659,7 @@ export function codeFile(name: string, text: string): Extension {
     rectangularSelection(),
     crosshairCursor(),
     keymap.of([...closeBracketsKeymap, ...foldKeymap]),
+    vscodeKeys,
     isJsonName(name) ? [jsonLint, jsonFacet.of(true)] : [],
     language.of(ready ?? []),
     loader,
