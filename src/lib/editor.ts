@@ -21,6 +21,7 @@ import { languages } from "@codemirror/language-data";
 import { tags as t } from "@lezer/highlight";
 import { liveMarks, INDENT_PX, inInlineCode, CALLOUT_COLORS } from "./livemarks";
 import { videoPaste } from "./links";
+import { htmlListPaste } from "./pastehtml";
 import { autoLanguage, wrapInCodeBlock } from "./codelang";
 import { calloutCompletion } from "./calloutcomplete";
 import { NEW_TABLE } from "./tablemodel";
@@ -596,11 +597,14 @@ const look = EditorView.theme({
   ".cm-comment": { color: "var(--text-3)" },
   ".cm-bullet": {
     display: "inline-block",
+    // Not the hanging indent its line has.
+    textIndent: "0",
     width: "16px",
     marginRight: "8px",
     textAlign: "center",
     color: "var(--text-3)",
   },
+  ".cm-number-mark": { display: "inline-block", minWidth: `${INDENT_PX}px`, textIndent: "0" },
   ".cm-line.cm-quote-line": { borderLeft: "3px solid var(--border-strong)", paddingLeft: "var(--gap-3)" },
 
   // Images: shown at their own size, never wider than the text column.
@@ -1322,6 +1326,7 @@ const noteMode: Extension = [
   markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [{ remove: ["IndentedCode"] }] }),
   liveMarks,
   videoPaste,
+  htmlListPaste,
   autoLanguage,
   // Before noteKeys, so Enter picks a suggestion while the list is open.
   calloutCompletion,
