@@ -39,6 +39,7 @@ import {
   Code,
   MessageSquare,
   Eraser,
+  ScrollText,
   CopyMinus,
   ListX,
   Merge,
@@ -719,6 +720,17 @@ export function editorMenu(
             disabled: trimTrailing(view.state).length === 0,
             shortcut: hotkeys.key("trimWhitespace") || undefined,
             action: () => app.trimWhitespace(view),
+          },
+          {
+            label: "Follow file changes",
+            icon: ScrollText,
+            checked: app.following.has(app.active ?? ""),
+            action: () => {
+              const path = app.active;
+              if (!path) return;
+              if (app.following.has(path)) app.unfollow(path);
+              else app.setFollow(path, true);
+            },
           },
           {
             label: "Toggle comment",

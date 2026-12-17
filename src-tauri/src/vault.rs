@@ -548,6 +548,21 @@ pub fn read_note(app: AppHandle, state: State<VaultState>, path: String) -> CmdR
     Ok(text)
 }
 
+/// A file's size and last write time (ms): checked each second for a followed log, without
+/// reading it. "" when it's gone.
+#[tauri::command]
+pub fn file_stamp(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<String> {
+    let r = root(&app, &state)?;
+    let file = resolve(&r, &state, &path)?;
+    Ok(match fs::metadata(&file) {
+        Ok(m) => {
+            let ms = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+            format!("{}:{}", m.len(), ms)
+        }
+        Err(_) => String::new(),
+    })
+}
+
 #[tauri::command]
 pub fn write_note(app: AppHandle, state: State<VaultState>, path: String, content: String) -> CmdResult<()> {
     let r = root(&app, &state)?;

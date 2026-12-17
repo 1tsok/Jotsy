@@ -1,7 +1,7 @@
 // Global app state (Svelte 5 runes). One instance per window, imported by components.
 
 import { tick } from "svelte";
-import { SvelteSet } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { EditorState, Transaction, type StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
@@ -58,6 +58,9 @@ export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
 
 const SAVE_DELAY_MS = 500;
+/** How often a followed log is checked for new lines. */
+const FOLLOW_POLL_MS = 1000;
+const countLines = (s: string) => s.split("\n").length - (s.endsWith("\n") ? 1 : 0);
 /** Unsaved edits to code files are backed up this long after typing stops, for the next start. */
 const BACKUP_DELAY_MS = 1000;
 
@@ -250,6 +253,20 @@ class AppStore {
   private savedText = new Map<string, string | null>();
   /** Code files with edits not saved yet: they're saved on Ctrl+S only. Marks their tabs. */
   unsaved = new SvelteSet<string>();
+  /**
+   * Code files checked each second for lines another app writes (logs): true while the view
+   * follows them to the end, false while it stays where the user scrolled. .log files start in it.
+   */
+  following = new SvelteMap<string, boolean>();
+  /** Lines added to a followed file since its view stopped following. */
+  newLines = new SvelteMap<string, number>();
+  private stamps = new Map<string, string>();
+  /** .log files the user stopped following: not followed again on their own. */
+  private unfollowed = new Set<string>();
+  private polling = false;
+  private followedActive: string | null = null;
+  /** Until then, scrolling is ours (to the end), not the user's. */
+  private ownScrollUntil = 0;
   /** Backups of unsaved edits, written a moment after typing stops (main window only). */
   private backupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Code files whose unsaved edits have a backup on disk. */
@@ -269,6 +286,7 @@ class AppStore {
     setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("focus", () => this.reloadFromDisk());
+    setInterval(() => void this.pollFollowed(), FOLLOW_POLL_MS);
     void this.checkForUpdate();
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
@@ -1341,6 +1359,7 @@ class AppStore {
 
   attachView(view: EditorView) {
     this.view = view;
+    view.scrollDOM.addEventListener("scroll", () => this.onScroll());
     if (this.active) {
       const st = this.docs.get(this.active)!.state;
       view.setState(st);
@@ -1576,6 +1595,105 @@ class AppStore {
     else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
     if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state.doc.length));
     if (this.active === path) this.done = progress(text);
+  }
+
+  // ---------- Following logs ----------
+
+  /** Starts or stops following a code file's new lines; following jumps to the end. */
+  setFollow(path: string, on: boolean) {
+    this.unfollowed.delete(path);
+    this.following.set(path, on);
+    if (on) {
+      this.newLines.delete(path);
+      this.scrollToEnd(path);
+      void this.pollFollowed();
+    }
+  }
+
+  /** Stops checking the file for new lines at all (the editor menu's toggle). */
+  unfollow(path: string) {
+    this.following.delete(path);
+    this.newLines.delete(path);
+    this.stamps.delete(path);
+    this.unfollowed.add(path);
+  }
+
+  /** Whether the main view shows its last line. */
+  private atEnd(view: EditorView): boolean {
+    const end = view.coordsAtPos(view.state.doc.length);
+    return !!end && end.top < view.scrollDOM.getBoundingClientRect().bottom;
+  }
+
+  private scrollToEnd(path: string) {
+    const view = this.active === path ? this.view : null;
+    if (!view) return;
+    this.ownScrollUntil = Date.now() + 400;
+    view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.length, { y: "end" }) });
+  }
+
+  /** Scrolling up leaves the end: new lines then arrive without moving the view. Back at the end, it follows again. */
+  private onScroll() {
+    const path = this.active;
+    const view = this.view;
+    if (!path || !view || !this.following.has(path) || Date.now() < this.ownScrollUntil) return;
+    const end = this.atEnd(view);
+    if (end !== this.following.get(path)) this.following.set(path, end);
+    if (end) this.newLines.delete(path);
+  }
+
+  /** Checks the shown followed files for changes, and takes in what was written. */
+  private async pollFollowed() {
+    if (this.polling || document.hidden) return;
+    this.polling = true;
+    try {
+      const shown = [this.active, this.splitPath].filter((p): p is string => !!p && this.savedText.has(p));
+      for (const path of shown) {
+        // A .log file starts followed, scrolled to its end.
+        if (!this.following.has(path) && !this.unfollowed.has(path) && /\.log$/i.test(path)) this.setFollow(path, true);
+      }
+      // A tab brought back to the front shows its end again if it follows.
+      if (this.active !== this.followedActive) {
+        this.followedActive = this.active;
+        if (this.active && this.following.get(this.active)) this.scrollToEnd(this.active);
+      }
+      for (const path of shown) if (this.following.has(path)) await this.pollOne(path);
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async pollOne(path: string) {
+    // Unsaved edits here: the window-focus check asks about them instead.
+    if (this.unsaved.has(path)) return;
+    try {
+      const stamp = await api.fileStamp(path);
+      if (!stamp || stamp === this.stamps.get(path)) return;
+      const disk = await api.readNote(path);
+      if (this.unsaved.has(path) || !this.docs.has(path) || !this.following.has(path)) return;
+      this.stamps.set(path, stamp);
+      const old = this.savedText.get(path) ?? "";
+      if (disk === old) return;
+      if (disk.startsWith(old)) this.appendDoc(path, disk.slice(old.length));
+      else this.loadFromDisk(path, disk);
+      this.savedText.set(path, disk);
+      this.markUnsaved(path);
+      const added = disk.startsWith(old) ? countLines(disk.slice(old.length)) : 0;
+      if (this.following.get(path)) this.scrollToEnd(path);
+      else if (added) this.newLines.set(path, (this.newLines.get(path) ?? 0) + added);
+    } catch {
+      // Gone or locked for a moment: tried again next second.
+    }
+  }
+
+  /** Adds text another app wrote at the end of a file; not an undo step. */
+  private appendDoc(path: string, text: string) {
+    const doc = this.docs.get(path);
+    if (!doc) return;
+    const annotations = [syncAnnotation.of(true), Transaction.addToHistory.of(false)];
+    const spec = (len: number) => ({ changes: { from: len, insert: text }, annotations });
+    if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
+    else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state.doc.length));
   }
 
   /** Picks up edits made outside Jotsy (another window, OneDrive sync) when the window regains focus. */

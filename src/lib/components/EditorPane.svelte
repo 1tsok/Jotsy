@@ -2,7 +2,7 @@
   // Main editor column (breadcrumbs + CodeMirror), optional split pane, and the status bar.
   import { onMount } from "svelte";
   import { EditorView } from "@codemirror/view";
-  import { ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
+  import { ArrowDown, ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
   import { displayName, fileKind, crumbParts, isNoteFile, isExternal, clipboardContents } from "$lib/api";
@@ -50,6 +50,9 @@
     return wants.length ? `${base}. .editorconfig asks for ${wants.join(", ")}, applied on save` : base;
   });
 
+  let follow = $derived(app.active ? app.following.get(app.active) : undefined);
+  let fresh = $derived(app.active && follow === false ? (app.newLines.get(app.active) ?? 0) : 0);
+
   let crumbs = $derived(app.active ? crumbParts(app.active) : []);
   let saveLabel = $derived(
     app.saveStatus === "saving" ? "Saving…" : app.saveStatus === "error" ? "Not saved" : "Saved",
@@ -78,6 +81,14 @@
       {/if}
 
       <div class="host" class:hidden={!app.active} bind:this={host} oncontextmenu={onContextMenu} role="presentation"></div>
+
+      {#if fresh > 0 && app.active}
+        {@const path = app.active}
+        <button class="fresh" onclick={() => app.setFollow(path, true)}>
+          <ArrowDown size={14} strokeWidth={2} />
+          {fresh === 1 ? "1 new line" : `${fresh.toLocaleString("en-US")} new lines`}
+        </button>
+      {/if}
 
       {#if !app.active}
         <div class="empty">
@@ -115,6 +126,17 @@
       {#if app.indent && app.format}
         <button class="stat" title={formatTitle} onclick={onFormatClick}>
           {formatLabel(app.format)}
+        </button>
+      {/if}
+      {#if follow !== undefined && app.active}
+        {@const path = app.active}
+        <button
+          class="stat follow"
+          class:on={follow}
+          title={follow ? "Showing new lines as they're written. Click to stay where you are" : "Jump to the end and show new lines as they're written"}
+          onclick={() => app.setFollow(path, !follow)}
+        >
+          {#if follow}<span class="dot"></span>Following{:else}Follow{/if}
         </button>
       {/if}
       {#if app.active && app.unsaved.has(app.active)}
@@ -264,5 +286,42 @@
   }
   .err {
     color: var(--danger);
+  }
+  .follow {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .follow.on {
+    color: var(--text-2);
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .main {
+    position: relative;
+  }
+  .fresh {
+    position: absolute;
+    right: var(--gap-4);
+    bottom: var(--gap-3);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-popover);
+    box-shadow: var(--shadow-pop);
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-small, 12px);
+    z-index: 5;
+  }
+  .fresh:hover {
+    background: var(--hover);
   }
 </style>

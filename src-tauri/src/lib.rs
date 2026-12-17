@@ -82,6 +82,7 @@ pub fn run() {
             vault::trash_attachments,
             vault::open_url,
             vault::open_default_apps,
+            vault::file_stamp,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Jotsy");

@@ -114,6 +114,8 @@ const tauriApi = {
   trashAttachments: (names: string[]) => invoke<void>("trash_attachments", { names }),
   /** Opens a web link in the default browser. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** A file's size and write time, to tell cheaply that it changed; "" when it's gone. */
+  fileStamp: (path: string) => invoke<string>("file_stamp", { path }),
   /** Windows' Default apps page for Jotsy. */
   openDefaultApps: () => invoke<void>("open_default_apps"),
   /** The newest release on GitHub; null when it can't be told. */

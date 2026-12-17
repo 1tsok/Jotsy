@@ -73,6 +73,12 @@ export const mockApi = {
   revealAttachment: async (_name: string) => {},
   openUrl: async (url: string) => void window.open(url, "_blank", "noopener"),
   openDefaultApps: async () => {},
+  fileStamp: async (path: string) => {
+    const text = files.get(path);
+    let h = 0;
+    for (let i = 0; i < (text ?? "").length; i++) h = (h * 31 + text!.charCodeAt(i)) | 0;
+    return text === undefined ? "" : `${text.length}:${h}`;
+  },
   latestRelease: async () => null as Release | null,
   unusedAttachments: async () => {
     const text = [...files.values()].join("\n");
