@@ -161,7 +161,7 @@
         <div class="field">
           <div class="text">
             <span>Trim trailing whitespace</span>
-            <span class="hint">In code files, on {hotkeys.key("save") || "Save now"} and when you leave the file. The line you're typing on keeps its spaces until you leave it.</span>
+            <span class="hint">In code files, when you save them. The line you're typing on keeps its spaces.</span>
           </div>
           <div class="seg" role="radiogroup" aria-label="Trim trailing whitespace">
             {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
@@ -174,7 +174,7 @@
         <div class="field">
           <div class="text">
             <span>Final newline</span>
-            <span class="hint">Ends code files with a line break, at the same moments as trimming. Exactly one also removes blank lines at the end.</span>
+            <span class="hint">Ends code files with a line break when you save them. Exactly one also removes blank lines at the end.</span>
           </div>
           <div class="seg" role="radiogroup" aria-label="Final newline">
             {#each finalNewlines as m}

@@ -55,6 +55,8 @@ pub fn run() {
             vault::set_file_format,
             vault::preview_encodings,
             vault::reopen_with_encoding,
+            vault::keep_unsaved,
+            vault::unsaved_files,
             vault::create_note,
             vault::create_folder,
             vault::rename_entry,

@@ -117,6 +117,7 @@
       class="tab"
       class:active={path === active}
       class:dragging={path === dragPath}
+      class:unsaved={app.unsaved.has(path)}
       animate:flip={{ duration: path === dragPath ? 0 : SLIDE_MS, easing: cubicOut }}
       role="tab"
       tabindex="0"
@@ -134,13 +135,15 @@
       <span class="tab-name">{displayName(path)}</span>
       <button
         class="tab-close"
-        aria-label="Close tab"
+        aria-label={app.unsaved.has(path) ? "Close tab (unsaved changes)" : "Close tab"}
         onclick={(e) => {
           e.stopPropagation();
           onClose(path);
         }}
       >
-        <X size={14} strokeWidth={1.75} />
+        <!-- Unsaved code: a dot, which turns into the X under the pointer. -->
+        <span class="dot"></span>
+        <span class="x"><X size={14} strokeWidth={1.75} /></span>
       </button>
     </div>
   {/each}
@@ -219,6 +222,26 @@
   .tab-close:hover {
     background: var(--hover);
     color: var(--text-1);
+  }
+  .x {
+    display: inline-flex;
+  }
+  .dot {
+    display: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .tab.unsaved .tab-close {
+    opacity: 1;
+    color: var(--text-2);
+  }
+  .tab.unsaved .tab-close:not(:hover) .x {
+    display: none;
+  }
+  .tab.unsaved .tab-close:not(:hover) .dot {
+    display: block;
   }
 
   .new-tab {

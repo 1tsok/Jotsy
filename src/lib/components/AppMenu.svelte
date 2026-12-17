@@ -2,7 +2,7 @@
   // Popover opened from the menu button in the top-left corner.
   // Only for what has no button of its own elsewhere, so it stays short.
   import { onMount } from "svelte";
-  import { FileInput, SaveAll, FolderOpen, Settings, ImageOff, Info } from "@lucide/svelte";
+  import { FileInput, Save, FilePen, FolderOpen, Settings, ImageOff, Info } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
   import { isTauri } from "$lib/api";
@@ -37,8 +37,12 @@
       <FileInput size={16} strokeWidth={1.75} /><span>Open file…</span><kbd>{hotkeys.key("openFile")}</kbd>
     </button>
     {#if app.active}
+      <!-- Always here; greyed out unless the code file has edits to save (notes save themselves). -->
+      <button role="menuitem" disabled={!app.unsaved.has(app.active)} onclick={() => run(() => app.saveNow())}>
+        <Save size={16} strokeWidth={1.75} /><span>Save</span><kbd>{hotkeys.key("save")}</kbd>
+      </button>
       <button role="menuitem" onclick={() => run(() => app.saveAs())}>
-        <SaveAll size={16} strokeWidth={1.75} /><span>Save as…</span><kbd>{hotkeys.key("saveAs")}</kbd>
+        <FilePen size={16} strokeWidth={1.75} /><span>Save as…</span><kbd>{hotkeys.key("saveAs")}</kbd>
       </button>
     {/if}
     <div class="sep"></div>
@@ -93,10 +97,14 @@
     color: var(--text-2);
     flex: none;
   }
-  button:hover,
+  button:hover:not(:disabled),
   button:focus-visible {
     background: var(--hover);
     outline: none;
+  }
+  button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   span {
     flex: 1;

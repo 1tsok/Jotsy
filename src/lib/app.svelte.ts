@@ -1,8 +1,10 @@
 // Global app state (Svelte 5 runes). One instance per window, imported by components.
 
 import { tick } from "svelte";
+import { SvelteSet } from "svelte/reactivity";
 import { EditorState, Transaction, type StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { isolateHistory } from "@codemirror/commands";
 import {
   api,
   parentDir,
@@ -47,6 +49,11 @@ export type Theme = "system" | "light" | "dark";
 export type SaveStatus = "saved" | "saving" | "error";
 
 const SAVE_DELAY_MS = 500;
+/** Unsaved edits to code files are backed up this long after typing stops, for the next start. */
+const BACKUP_DELAY_MS = 1000;
+
+/** Code files wait for Ctrl+S; notes save themselves. */
+const isCodePath = (path: string) => !isNoteFile(path);
 
 export const SIDEBAR_DEFAULT = 240;
 const SIDEBAR_MIN = 180;
@@ -62,7 +69,11 @@ interface Doc {
   ref: { path: string };
 }
 
+/** A button of a choose dialog; Cancel is always there. */
+export type Choice = { value: string; label: string; primary?: boolean };
+
 type Modal =
+  | { kind: "choose"; title: string; body: string; choices: Choice[]; resolve: (value: string | null) => void }
   | { kind: "confirm"; title: string; body: string; confirmLabel: string; danger: boolean; resolve: (ok: boolean) => void }
   | { kind: "pick"; title: string; placeholder: string; options: PickOption[]; resolve: (value: string | null) => void }
   | { kind: "shots"; resolve: (range: ShotRange | null) => void }
@@ -203,6 +214,14 @@ class AppStore {
   private writing = new Map<string, number>();
   /** Notes whose last save failed: their edits are still only in memory, and flush retries them. */
   private failed = new Set<string>();
+  /** Code files: their text on disk, as last read or written; null if the file isn't on disk. */
+  private savedText = new Map<string, string | null>();
+  /** Code files with edits not saved yet: they're saved on Ctrl+S only. Marks their tabs. */
+  unsaved = new SvelteSet<string>();
+  /** Backups of unsaved edits, written a moment after typing stops (main window only). */
+  private backupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Code files whose unsaved edits have a backup on disk. */
+  private backedUp = new Set<string>();
   view: EditorView | null = null;
   /** False in a note window ("Open in new window"): only the main window keeps the session. */
   private keepsSession = false;
@@ -216,11 +235,6 @@ class AppStore {
     setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("focus", () => this.reloadFromDisk());
-    // Off to another window: the user may come back to the line, so it keeps its spaces.
-    window.addEventListener("blur", () => {
-      this.autoTrim(this.view, true);
-      this.autoTrim(this.splitView, true);
-    });
     void this.checkForUpdate();
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
@@ -305,19 +319,29 @@ class AppStore {
     if (s.expanded) this.expanded = s.expanded;
     if (typeof s.sidebarOpen === "boolean") this.sidebarOpen = s.sidebarOpen;
     const cursors = s.cursors ?? {};
+    // Code files' edits that weren't saved when Jotsy closed come back unsaved, as they were.
+    const kept = new Map((await api.unsavedFiles().catch(() => [])).map((u) => [u.path, u.text]));
     const load = async (path: string) => {
       if (this.docs.has(path)) return true;
-      try {
-        const doc = this.loadDoc(path, await api.readNote(path));
-        const at = Math.min(Math.max(cursors[path] ?? 0, 0), doc.state.doc.length);
-        doc.state = doc.state.update({ selection: { anchor: at } }).state;
-        return true;
-      } catch {
-        return false;
+      const disk = await api.readNote(path).catch(() => null);
+      const edits = isCodePath(path) ? kept.get(path) : undefined;
+      if (disk === null && edits === undefined) return false;
+      const doc = this.loadDoc(path, disk ?? "");
+      if (edits !== undefined) {
+        this.backedUp.add(path);
+        if (disk === null) this.savedText.set(path, null);
+        // Not undoable: undo can't go back past the start.
+        doc.state = doc.state.update({ changes: { from: 0, to: doc.state.doc.length, insert: edits }, annotations: Transaction.addToHistory.of(false) }).state;
+        this.markUnsaved(path, edits);
       }
+      const at = Math.min(Math.max(cursors[path] ?? 0, 0), doc.state.doc.length);
+      doc.state = doc.state.update({ selection: { anchor: at } }).state;
+      return true;
     };
     const tabs: string[] = [];
     for (const p of s.tabs ?? []) if (await load(p)) tabs.push(p);
+    // Edits whose tab the session lost still get one.
+    for (const p of kept.keys()) if (!tabs.includes(p) && !(s.splitTabs ?? []).includes(p) && (await load(p))) tabs.push(p);
     const splitTabs: string[] = [];
     for (const p of s.splitTabs ?? []) if (await load(p)) splitTabs.push(p);
     this.tabs = tabs;
@@ -509,6 +533,22 @@ class AppStore {
         this.failed.add(nk);
       }
     }
+    for (const [k, text] of [...this.savedText]) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.savedText.delete(k);
+        this.savedText.set(nk, text);
+      }
+    }
+    for (const k of [...this.unsaved]) {
+      const nk = map(k);
+      if (nk !== k) {
+        this.unsaved.delete(k);
+        this.dropBackup(k);
+        this.unsaved.add(nk);
+        this.backupSoon(nk);
+      }
+    }
     this.tabs = this.tabs.map(map);
     if (this.active) this.active = map(this.active);
     this.splitTabs = this.splitTabs.map(map);
@@ -589,6 +629,7 @@ class AppStore {
       const targetText = this.docText(target) ?? (await api.readNote(target));
       const merged = targetText.replace(/\n*$/, "") + "\n\n" + srcText;
       await api.writeNote(target, merged);
+      if (this.savedText.has(target)) this.savedText.set(target, merged);
       this.replaceDoc(target, merged);
       await this.forget(src);
       await api.deleteEntry(src);
@@ -758,6 +799,7 @@ class AppStore {
       this.timers.delete(p);
     }
     for (const p of [...this.failed]) if (hit(p)) this.failed.delete(p);
+    for (const p of [...this.savedText.keys()]) if (hit(p)) this.forgetUnsaved(p);
     for (const p of [...this.docs.keys()]) if (hit(p)) this.docs.delete(p);
     this.back = this.back.filter((p) => !hit(p));
     this.fwd = this.fwd.filter((p) => !hit(p));
@@ -794,6 +836,11 @@ class AppStore {
       this.failed.delete(to);
       clearTimeout(this.timers.get(to));
       this.timers.delete(to);
+      // A code file's copy holds its edits: those are saved now.
+      if (this.savedText.has(to)) {
+        this.savedText.set(to, text);
+        this.markUnsaved(to, text);
+      }
       // Typed while the copy was being written.
       const now = this.docText(to);
       if (now !== null && now !== text) this.changed(to, now, true);
@@ -817,6 +864,21 @@ class AppStore {
     if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec);
     const kept = this.splitStates.get(path);
     if (kept) this.splitStates.set(path, kept.update(spec).state);
+    this.syncKind(path);
+  }
+
+  /** After a rename between note and code: a note saves itself, code waits for Ctrl+S. */
+  private syncKind(path: string) {
+    const text = this.docText(path);
+    if (text === null) return;
+    if (isCodePath(path) && !this.savedText.has(path)) {
+      // It was saved as a note before the rename.
+      this.savedText.set(path, text);
+    } else if (!isCodePath(path) && this.savedText.has(path)) {
+      const edited = this.unsaved.has(path);
+      this.forgetUnsaved(path);
+      if (edited) this.changed(path, text, true);
+    }
   }
 
   /**
@@ -872,6 +934,8 @@ class AppStore {
       await api.writeNote(to, text);
       if (!isExternal(to)) await this.refreshTree();
       await this.open(to, { newTab: true });
+      // A code file's edits went to the new file; the original stays as it was on disk.
+      this.forgetUnsaved(from);
       await this.close(from);
     } catch (e) {
       this.fail(e);
@@ -885,7 +949,16 @@ class AppStore {
   async readyToClose(): Promise<boolean> {
     this.saveSession();
     await this.flush();
-    if (this.failed.size === 0) return true;
+    let kept = true;
+    if (this.keepsSession) {
+      // Unsaved code files come back as they are next time.
+      const backups = await Promise.all([...this.unsaved].map((p) => this.backup(p)));
+      kept = backups.every(Boolean);
+    } else {
+      // A note window keeps nothing, so it asks.
+      for (const p of [...this.unsaved]) if (!(await this.settle(p, false))) return false;
+    }
+    if (this.failed.size === 0 && kept) return true;
     return this.confirm({
       title: "Close without saving?",
       body: "Some changes couldn't be saved. If you close now, they'll be lost.",
@@ -894,17 +967,148 @@ class AppStore {
     });
   }
 
-  /** Ctrl+S: writes pending edits now and retries any that failed. Autosave does the rest. */
+  /**
+   * Ctrl+S: saves the code file in the focused pane, and writes notes' pending edits now
+   * (retrying any that failed). Notes save themselves anyway; code files only this way.
+   */
   async saveNow() {
-    this.autoTrim(this.view, true);
-    this.autoTrim(this.splitView, true);
+    const path = this.splitView?.hasFocus ? this.splitPath : this.active;
+    if (path) await this.saveFile(path);
     await this.flush();
     this.updateSaveStatus();
+  }
+
+  /** Saves a code file, trimmed as Settings say. False if it wasn't saved (failed or cancelled). */
+  async saveFile(path: string): Promise<boolean> {
+    if (!this.savedText.has(path)) return true;
+    // The line being typed on keeps its spaces: Ctrl+S may come mid-line.
+    for (const [view, shown] of [[this.view, this.active], [this.splitView, this.splitPath]] as const)
+      if (view && shown === path) this.autoTrim(view, true);
+    if (!this.unsaved.has(path)) return true;
+    return this.saveCode(path);
+  }
+
+  /** Writes a code file's text. Asks first if another app changed the file since Jotsy read it. */
+  private async saveCode(path: string): Promise<boolean> {
+    const text = this.docText(path);
+    if (text === null) return true;
+    const disk = await api.readNote(path).catch(() => null);
+    if (disk !== null && disk !== this.savedText.get(path) && disk !== text) {
+      const c = await this.choose({
+        title: `"${displayName(path)}" changed on disk`,
+        body: "Another app changed this file after Jotsy read it. Saving replaces those changes with yours.",
+        choices: [
+          { value: "load", label: "Load from disk" },
+          { value: "save", label: "Save mine", primary: true },
+        ],
+      });
+      if (c === "load") this.loadFromDisk(path, disk);
+      if (c !== "save") return c === "load";
+    }
+    this.writing.set(path, (this.writing.get(path) ?? 0) + 1);
+    this.updateSaveStatus();
+    try {
+      await api.writeNote(path, text);
+      this.savedText.set(path, text);
+      this.markUnsaved(path);
+      return true;
+    } catch (e) {
+      this.fail(e);
+      return false;
+    } finally {
+      const n = (this.writing.get(path) ?? 1) - 1;
+      if (n > 0) this.writing.set(path, n);
+      else this.writing.delete(path);
+      this.updateSaveStatus();
+    }
+  }
+
+  /** Revert file: a code file's text goes back to what's on disk. Undo brings the edits back. */
+  async revert(path: string) {
+    try {
+      this.loadFromDisk(path, await api.readNote(path));
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
+  private loadFromDisk(path: string, disk: string) {
+    this.savedText.set(path, disk);
+    this.replaceDoc(path, disk);
+    this.markUnsaved(path);
+  }
+
+  /**
+   * Before a code file with unsaved edits leaves the last pane showing it: asks to save them.
+   * False if the user cancelled, or the save failed. `stays`: another pane still shows it.
+   */
+  private async settle(path: string, stays: boolean): Promise<boolean> {
+    if (!this.unsaved.has(path) || stays) return true;
+    const c = await this.choose({
+      title: `Save changes to "${displayName(path)}"?`,
+      body: "If you don't save, your changes will be lost.",
+      choices: [
+        { value: "discard", label: "Don't save" },
+        { value: "save", label: "Save", primary: true },
+      ],
+    });
+    if (c === "save") return this.saveFile(path);
+    if (c === "discard") this.forgetUnsaved(path, false);
+    return c === "discard";
+  }
+
+  /** Brings a code file's unsaved mark, and its backup, up to date with its text. */
+  private markUnsaved(path: string, text: string | null = this.docText(path)) {
+    if (!this.savedText.has(path)) return;
+    if (text !== null && text !== this.savedText.get(path)) {
+      this.unsaved.add(path);
+      this.backupSoon(path);
+    } else {
+      this.unsaved.delete(path);
+      this.dropBackup(path);
+    }
+  }
+
+  /** Stops tracking a code file's edits; `all` also forgets its text on disk. */
+  private forgetUnsaved(path: string, all = true) {
+    if (all) this.savedText.delete(path);
+    this.unsaved.delete(path);
+    this.dropBackup(path);
+  }
+
+  private backupSoon(path: string) {
+    if (!this.keepsSession) return;
+    clearTimeout(this.backupTimers.get(path));
+    this.backupTimers.set(path, setTimeout(() => void this.backup(path), BACKUP_DELAY_MS));
+  }
+
+  /** Writes a backup of a code file's unsaved edits. False if that failed. */
+  private async backup(path: string): Promise<boolean> {
+    clearTimeout(this.backupTimers.get(path));
+    this.backupTimers.delete(path);
+    const text = this.docText(path);
+    if (!this.unsaved.has(path) || text === null) return true;
+    try {
+      await api.keepUnsaved(path, text);
+      this.backedUp.add(path);
+      // Saved or closed while the backup was written: it's stale now.
+      if (!this.unsaved.has(path)) this.dropBackup(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private dropBackup(path: string) {
+    clearTimeout(this.backupTimers.get(path));
+    this.backupTimers.delete(path);
+    if (this.backedUp.delete(path)) void api.keepUnsaved(path, null).catch(() => {});
   }
 
   // ---------- Tabs ----------
 
   private loadDoc(path: string, text: string): Doc {
+    if (isCodePath(path)) this.savedText.set(path, text);
     const ref = { path };
     const doc: Doc = {
       ref,
@@ -936,7 +1140,8 @@ class AppStore {
       if (!this.docs.has(path)) this.loadDoc(path, await api.readNote(path));
       if (!this.tabs.includes(path)) {
         const i = this.active ? this.tabs.indexOf(this.active) : -1;
-        if (opts.newTab || i < 0) {
+        // A code file with unsaved edits keeps its tab.
+        if (opts.newTab || i < 0 || this.unsaved.has(this.tabs[i])) {
           const at = i < 0 ? this.tabs.length : i + 1;
           this.tabs = [...this.tabs.slice(0, at), path, ...this.tabs.slice(at)];
         } else {
@@ -969,7 +1174,9 @@ class AppStore {
 
   /** Forgets a document no pane shows, unless its edits couldn't be saved yet. */
   private dropDoc(path: string) {
-    if (!this.failed.has(path)) this.docs.delete(path);
+    if (this.failed.has(path)) return;
+    this.docs.delete(path);
+    this.forgetUnsaved(path);
   }
 
   private storeActive() {
@@ -987,10 +1194,7 @@ class AppStore {
 
   private activate(path: string) {
     // Keep the outgoing tab's latest state (undo history, cursor) before switching.
-    if (this.active !== path) {
-      this.autoTrim(this.view);
-      this.storeActive();
-    }
+    if (this.active !== path) this.storeActive();
     this.active = path;
     this.selectInTree(path);
     const st = this.docs.get(path)!.state;
@@ -1019,8 +1223,9 @@ class AppStore {
     }
   }
 
-  async close(path: string, opts: { save?: boolean } = {}) {
-    if (opts.save !== false && this.active === path) this.autoTrim(this.view);
+  /** Closes a main pane tab, asking first if it holds unsaved code. False if that was cancelled. */
+  async close(path: string, opts: { save?: boolean } = {}): Promise<boolean> {
+    if (opts.save !== false && !(await this.settle(path, this.splitTabs.includes(path)))) return false;
     if (opts.save !== false) await this.flushOne(path);
     if (this.active === path) this.storeActive();
     const i = this.tabs.indexOf(path);
@@ -1039,6 +1244,7 @@ class AppStore {
         this.format = null;
       }
     }
+    return true;
   }
 
   /** Moves a tab to a new index (drag and drop). */
@@ -1104,9 +1310,10 @@ class AppStore {
   }
 
   /** Closes a split tab; closing the last one closes the pane. */
-  async closeSplitTab(path: string, opts: { save?: boolean } = {}) {
+  async closeSplitTab(path: string, opts: { save?: boolean } = {}): Promise<boolean> {
     const i = this.splitTabs.indexOf(path);
-    if (i < 0) return;
+    if (i < 0) return true;
+    if (opts.save !== false && !(await this.settle(path, this.tabs.includes(path)))) return false;
     this.splitTabs = this.splitTabs.filter((p) => p !== path);
     this.splitStates.delete(path);
     if (this.splitTabs.length === 0) {
@@ -1120,6 +1327,7 @@ class AppStore {
       if (opts.save !== false) await this.flushOne(path);
       this.dropDoc(path);
     }
+    return true;
   }
 
   moveSplitTab(path: string, toIndex: number) {
@@ -1155,8 +1363,9 @@ class AppStore {
     }, path);
   }
 
-  closeSplit() {
-    for (const p of [...this.splitTabs]) void this.closeSplitTab(p);
+  /** Closes the split pane; one at a time, as each may ask about unsaved edits. */
+  async closeSplit() {
+    for (const p of [...this.splitTabs]) if (!(await this.closeSplitTab(p))) return;
   }
 
   /** Copies edits between the main pane and the split pane when both show the same note. */
@@ -1178,6 +1387,8 @@ class AppStore {
     if (!isTauri) return;
     try {
       await this.flushOne(path);
+      // The new window reads the file from disk.
+      if (!(await this.saveFile(path))) return;
       const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
       new WebviewWindow(`note-${Date.now()}`, {
         url: `/?note=${encodeURIComponent(path)}`,
@@ -1208,7 +1419,8 @@ class AppStore {
   private replaceDoc(path: string, text: string, fresh = false) {
     const doc = this.docs.get(path);
     if (!doc) return;
-    const annotations = [syncAnnotation.of(true), ...(fresh ? [Transaction.addToHistory.of(false)] : [])];
+    // Its own undo step, never merged with typing just before it.
+    const annotations = [syncAnnotation.of(true), fresh ? Transaction.addToHistory.of(false) : isolateHistory.of("full")];
     const spec = (len: number) => ({ changes: { from: 0, to: len, insert: text }, annotations });
     if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
     else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
@@ -1226,10 +1438,36 @@ class AppStore {
         const disk = await api.readNote(path);
         // The user may have typed, or a save may have started, while the file was read.
         if (busy(path) || !this.docs.has(path)) continue;
-        if (disk !== this.docText(path)) this.replaceDoc(path, disk);
+        if (this.savedText.has(path)) await this.changedOnDisk(path, disk);
+        else if (disk !== this.docText(path)) this.replaceDoc(path, disk);
       } catch {
         // The file may have been moved or deleted; leave the open copy alone.
       }
+    }
+  }
+
+  /**
+   * A code file changed by another app: loaded as it is now, unless it has unsaved edits;
+   * then the user picks. Keeping the edits asks no more about that version.
+   */
+  private async changedOnDisk(path: string, disk: string) {
+    if (disk === this.savedText.get(path)) return;
+    if (!this.unsaved.has(path) || disk === this.docText(path)) return this.loadFromDisk(path, disk);
+    // Asked next time instead of closing what's open.
+    if (this.modal) return;
+    const c = await this.choose({
+      title: `"${displayName(path)}" changed on disk`,
+      body: "Another app changed this file while it had unsaved edits here. Load the new version, or keep editing yours?",
+      choices: [
+        { value: "load", label: "Load from disk" },
+        { value: "keep", label: "Keep my edits", primary: true },
+      ],
+    });
+    if (!this.savedText.has(path)) return;
+    if (c === "load") this.loadFromDisk(path, disk);
+    else if (c === "keep") {
+      this.savedText.set(path, disk);
+      this.markUnsaved(path);
     }
   }
 
@@ -1238,6 +1476,8 @@ class AppStore {
   /** `local` is false for text copied in (from the other split pane or from disk): nothing to save. */
   private changed(path: string, doc: string, local: boolean) {
     if (this.active === path) this.done = progress(doc);
+    // Code files wait for Ctrl+S.
+    if (this.savedText.has(path)) return this.markUnsaved(path, doc);
     if (!local) return;
     this.saveStatus = "saving";
     clearTimeout(this.timers.get(path));
@@ -1377,6 +1617,14 @@ class AppStore {
     this.closeModal(null);
     return new Promise((resolve) => {
       this.modal = { kind: "confirm", danger: false, ...o, resolve };
+    });
+  }
+
+  /** A question with its own buttons, plus Cancel (null). */
+  choose(o: { title: string; body: string; choices: Choice[] }): Promise<string | null> {
+    this.closeModal(null);
+    return new Promise((resolve) => {
+      this.modal = { kind: "choose", ...o, resolve };
     });
   }
 
@@ -1542,7 +1790,10 @@ class AppStore {
       }));
       const encoding = await this.pick({ title: "Reopen with encoding", placeholder: "Search encodings", options });
       if (!encoding || this.active !== path) return;
+      // Reading the file again replaces the edits: they're saved first, or dropped.
+      if (!(await this.settle(path, false))) return;
       const text = await api.reopenWithEncoding(path, encoding);
+      this.savedText.set(path, text);
       this.replaceDoc(path, text, true);
       this.format = await api.fileFormat(path);
     } catch (e) {
@@ -1567,6 +1818,10 @@ class AppStore {
     try {
       await api.setFileFormat(path, text, format);
       this.failed.delete(path);
+      if (this.savedText.has(path)) {
+        this.savedText.set(path, text);
+        this.markUnsaved(path);
+      }
       if (this.active === path) this.format = format;
     } catch (e) {
       this.fail(e);

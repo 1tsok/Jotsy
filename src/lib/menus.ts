@@ -16,6 +16,8 @@ import {
   GitMerge,
   Clipboard,
   FolderOpen,
+  Save,
+  Undo2,
   Pencil,
   Trash,
   Search,
@@ -409,7 +411,15 @@ export function fileMenu(path: string): MenuEntry[] {
 
 /** Menu for a tab. The only one a file outside the vault has, as the tree doesn't show it. */
 export function tabMenu(path: string, close: () => void): MenuEntry[] {
+  const unsaved: MenuEntry[] = app.unsaved.has(path)
+    ? [
+        { label: "Save", icon: Save, shortcut: path === app.active ? hotkeys.key("save") : undefined, action: () => void app.saveFile(path) },
+        { label: "Revert file", icon: Undo2, action: () => app.revert(path) },
+        "sep",
+      ]
+    : [];
   return [
+    ...unsaved,
     { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
     { label: "Copy path", icon: Clipboard, action: () => app.copyPath(path, true) },
     "sep",

@@ -55,6 +55,8 @@ const formats = new Map<string, FileFormat>();
 /** Pasted images, as object URLs, by file name. */
 const images = new Map<string, string>();
 
+const UNSAVED_KEY = "jotsy.mock.unsaved";
+
 export const mockApi = {
   vaultInfo: async () => ({ root: "(browser preview — in-memory vault)", attachments: "" }),
   saveAttachment: async (name: string, bytes: Uint8Array) => {
@@ -81,6 +83,15 @@ export const mockApi = {
   readNote: async (path: string) => files.get(path) ?? "",
   writeNote: async (path: string, content: string) => void files.set(path, content),
   fileFormat: async (path: string): Promise<FileFormat> => formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" },
+  // Kept in localStorage, so a reload of the preview brings unsaved edits back.
+  keepUnsaved: async (path: string, text: string | null) => {
+    const all = JSON.parse(localStorage.getItem(UNSAVED_KEY) ?? "{}") as Record<string, string>;
+    if (text === null) delete all[path];
+    else all[path] = text;
+    localStorage.setItem(UNSAVED_KEY, JSON.stringify(all));
+  },
+  unsavedFiles: async () =>
+    Object.entries(JSON.parse(localStorage.getItem(UNSAVED_KEY) ?? "{}") as Record<string, string>).map(([path, text]) => ({ path, text })),
   // The preview has no bytes: every encoding reads the text as it is, except UTF-16.
   previewEncodings: async (path: string, encodings: string[]) =>
     encodings.map((encoding) => ({

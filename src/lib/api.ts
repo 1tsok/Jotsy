@@ -75,6 +75,10 @@ const tauriApi = {
   /** How the file reads in each encoding; `sample` is null where it isn't text in it. */
   previewEncodings: (path: string, encodings: string[]) =>
     invoke<{ encoding: string; sample: string | null }[]>("preview_encodings", { path, encodings }),
+  /** Keeps a code file's unsaved edits for the next start; null forgets them. */
+  keepUnsaved: (path: string, text: string | null) => invoke<void>("keep_unsaved", { path, text }),
+  /** The unsaved edits kept from the last run. */
+  unsavedFiles: () => invoke<{ path: string; text: string }[]>("unsaved_files"),
   /** Reads the file again as `encoding`, which it keeps for saving. The file isn't changed. */
   reopenWithEncoding: (path: string, encoding: string) => invoke<string>("reopen_with_encoding", { path, encoding }),
   createNote: (dir: string) => invoke<string>("create_note", { dir }),
