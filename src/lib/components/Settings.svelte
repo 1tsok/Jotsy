@@ -144,6 +144,19 @@
         </div>
         <div class="field">
           <div class="text">
+            <span>Follow .editorconfig</span>
+            <span class="hint">Code files take indentation, line endings, encoding, trimming and the final newline from .editorconfig files in their folder and above it.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Follow .editorconfig">
+            {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
+              <button role="radio" aria-checked={app.useEditorConfig === o.on} class:on={app.useEditorConfig === o.on} onclick={() => app.setUseEditorConfig(o.on)}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
             <span>Show whitespace</span>
             <span class="hint">
               In code files: dots for spaces, arrows for tabs. Trailing marks only spaces at line ends.

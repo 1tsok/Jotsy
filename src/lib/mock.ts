@@ -83,6 +83,20 @@ export const mockApi = {
   readNote: async (path: string) => files.get(path) ?? "",
   writeNote: async (path: string, content: string) => void files.set(path, content),
   fileFormat: async (path: string): Promise<FileFormat> => formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" },
+  editorConfigFiles: async (path: string) => {
+    const found: { id: string; rel: string; text: string }[] = [];
+    if (path.startsWith("ext:")) return found;
+    const parts = path.split("/");
+    for (let n = parts.length - 1; n >= 0; n--) {
+      const dir = parts.slice(0, n).join("/");
+      const id = dir ? `${dir}/.editorconfig` : ".editorconfig";
+      const text = files.get(id);
+      if (text === undefined) continue;
+      found.push({ id, rel: parts.slice(n).join("/"), text });
+      if (/^\s*root\s*=\s*true\s*$/im.test(text.split("[")[0])) break;
+    }
+    return found;
+  },
   // Kept in localStorage, so a reload of the preview brings unsaved edits back.
   keepUnsaved: async (path: string, text: string | null) => {
     const all = JSON.parse(localStorage.getItem(UNSAVED_KEY) ?? "{}") as Record<string, string>;

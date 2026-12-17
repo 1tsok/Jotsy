@@ -8,6 +8,7 @@ import { fileLanguage } from "./codelang";
 import { mockApi } from "./mock";
 import { fetchLatestRelease } from "./updates";
 import type { FileFormat } from "./fileformat";
+import type { ConfigFile } from "./editorconfig";
 
 export interface Entry {
   name: string;
@@ -75,6 +76,8 @@ const tauriApi = {
   /** How the file reads in each encoding; `sample` is null where it isn't text in it. */
   previewEncodings: (path: string, encodings: string[]) =>
     invoke<{ encoding: string; sample: string | null }[]>("preview_encodings", { path, encodings }),
+  /** The .editorconfig files above a code file, nearest first. */
+  editorConfigFiles: (path: string) => invoke<ConfigFile[]>("editorconfig_files", { path }),
   /** Keeps a code file's unsaved edits for the next start; null forgets them. */
   keepUnsaved: (path: string, text: string | null) => invoke<void>("keep_unsaved", { path, text }),
   /** The unsaved edits kept from the last run. */
