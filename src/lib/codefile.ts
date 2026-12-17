@@ -1,8 +1,20 @@
 // Files that aren't notes (.json, .py, .log…) open as code: monospace, highlighted by file
 // type, with none of the Markdown preview, keys or menus, which would garble them.
 
-import { ChangeSet, Compartment, EditorState, Facet, StateEffect, type ChangeSpec, type Extension } from "@codemirror/state";
-import { EditorView, ViewPlugin, highlightTrailingWhitespace, highlightWhitespace } from "@codemirror/view";
+import {
+  ChangeSet,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Facet,
+  Prec,
+  StateEffect,
+  countColumn,
+  type ChangeSpec,
+  type Extension,
+  type StateCommand,
+} from "@codemirror/state";
+import { EditorView, ViewPlugin, highlightTrailingWhitespace, highlightWhitespace, keymap } from "@codemirror/view";
 import { indentUnit } from "@codemirror/language";
 import { invertedEffects } from "@codemirror/commands";
 import { fileLanguage } from "./codelang";
@@ -122,6 +134,29 @@ export function reindent(state: EditorState, to: Indent): ChangeSpec[] {
   return changes;
 }
 
+// ---------- Tab key ----------
+
+/**
+ * Tab with nothing selected: one indent at each cursor, wherever it is in the line, as in
+ * Notepad++. With spaces it goes to the next indent stop, so text after it lines up in
+ * columns. With a selection it returns false, and Tab indents the selected lines as before.
+ */
+export const insertIndent: StateCommand = ({ state, dispatch }) => {
+  if (!isCode(state) || state.selection.ranges.some((r) => !r.empty)) return false;
+  const unit = state.facet(indentUnit);
+  const tr = state.changeByRange((r) => {
+    const line = state.doc.lineAt(r.head);
+    const col = countColumn(line.text.slice(0, r.head - line.from), state.tabSize);
+    const insert = unit === "\t" ? "\t" : " ".repeat(unit.length - (col % unit.length));
+    return { changes: { from: r.head, insert }, range: EditorSelection.cursor(r.head + insert.length) };
+  });
+  dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input.indent" }));
+  return true;
+};
+
+// Ahead of the editor's own Tab, which indents the whole line.
+const tabKey = Prec.high(keymap.of([{ key: "Tab", run: insertIndent }]));
+
 // ---------- Trailing whitespace ----------
 
 /**
@@ -238,6 +273,7 @@ export function codeFile(name: string, text: string): Extension {
     codeFacet.of(true),
     indentConf.of(startIndent(text)),
     indentPicking,
+    tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
     language.of(ready ?? []),
     loader,

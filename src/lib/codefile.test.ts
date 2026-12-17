@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { redo, undo } from "@codemirror/commands";
+import { EditorSelection } from "@codemirror/state";
 import { getIndentUnit, indentUnit, language } from "@codemirror/language";
 import { createState } from "./editor";
 import {
@@ -123,6 +124,46 @@ describe("a code file", () => {
       redo(view);
       expect(view.state.doc.toString()).toBe("a {\n\tb\n}\n");
       expect(indentIn(view.state)).toEqual(tabs);
+    });
+  });
+
+  describe("Tab key", () => {
+    afterEach(() => app.setIndentDefaults({ tabs: false, size: 4, detect: true }));
+    const tab = (shift = false) =>
+      runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab", code: "Tab", shiftKey: shift, cancelable: true }), "editor");
+    const at = (pos: number | { anchor: number; head?: number }[]) =>
+      view.dispatch({ selection: typeof pos === "number" ? { anchor: pos } : EditorSelection.create(pos.map((r) => EditorSelection.range(r.anchor, r.head ?? r.anchor))) });
+
+    it("inserts spaces at the cursor up to the next indent stop", () => {
+      app.setIndentDefaults({ tabs: false, size: 4, detect: false });
+      open("a.py", "x = 1 # a\n");
+      at(5);
+      expect(tab()).toBe(true);
+      expect(view.state.doc.toString()).toBe("x = 1    # a\n");
+      expect(view.state.selection.main.head).toBe(8);
+      tab();
+      expect(view.state.doc.toString()).toBe("x = 1        # a\n");
+    });
+
+    it("inserts a tab at the cursor in a file indented with tabs", () => {
+      open("a.js", "f() {\n\ta;b\n}\n");
+      at(9);
+      tab();
+      expect(view.state.doc.toString()).toBe("f() {\n\ta;\tb\n}\n");
+    });
+
+    it("still indents and outdents selected lines, and leaves notes as they were", () => {
+      open("a.py", "a\nb\n");
+      at([{ anchor: 0, head: 3 }]);
+      tab();
+      expect(view.state.doc.toString()).toBe("    a\n    b\n");
+      tab(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      view.destroy();
+      open("a.md", "text more\n");
+      at(4);
+      tab();
+      expect(view.state.doc.toString()).toBe("\ttext more\n");
     });
   });
 
