@@ -78,9 +78,12 @@ import {
   ArrowRightToLine,
   Ruler,
   Replace,
+  CornerDownLeft,
+  Languages,
 } from "@lucide/svelte";
 import { app } from "./app.svelte";
 import { isCode, INDENT_SIZES, type Indent } from "./codefile";
+import { ENCODING_CHOICES, EOL_CHOICES, EOL_LABELS, encodingLabel, sameEncoding, type FileFormat } from "./fileformat";
 import { hotkeys } from "./hotkeys.svelte";
 import { api, isTauri, readClipboard, copyText, type ClipboardContents } from "./api";
 import { newImageStem } from "./attachments";
@@ -332,6 +335,27 @@ export function indentMenu(now: Indent): MenuEntry[] {
     "sep",
     { label: "Convert indentation to spaces", icon: Replace, action: set({ ...now, tabs: false }, true) },
     { label: "Convert indentation to tabs", icon: Replace, action: set({ ...now, tabs: true }, true) },
+  ];
+}
+
+/** The status bar's menu for how the active code file is stored. Picking saves it that way. */
+export function formatMenu(now: FileFormat): MenuEntry[] {
+  const set = (f: FileFormat) => () => app.setFileFormat(f);
+  // A file in an encoding or with line endings the menu doesn't offer still shows them, checked.
+  const eols = EOL_CHOICES.some((c) => c.eol === now.eol) ? EOL_CHOICES : [...EOL_CHOICES, { eol: now.eol, label: `Classic Mac (${EOL_LABELS[now.eol]})` }];
+  const encodings = ENCODING_CHOICES.some((c) => sameEncoding(c, now)) ? ENCODING_CHOICES : [...ENCODING_CHOICES, now];
+  return [
+    ...eols.map(({ eol, label }) => ({ label, icon: CornerDownLeft, checked: now.eol === eol, action: set({ ...now, eol }) })),
+    "sep",
+    {
+      label: "Encoding",
+      icon: Languages,
+      submenu: encodings.map((c) => ({
+        label: encodingLabel(c.encoding, c.bom),
+        checked: sameEncoding(c, now),
+        action: set({ ...now, encoding: c.encoding, bom: c.bom }),
+      })),
+    },
   ];
 }
 

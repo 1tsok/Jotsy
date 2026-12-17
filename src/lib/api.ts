@@ -7,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { fileLanguage } from "./codelang";
 import { mockApi } from "./mock";
 import { fetchLatestRelease } from "./updates";
+import type { FileFormat } from "./fileformat";
 
 export interface Entry {
   name: string;
@@ -67,6 +68,10 @@ const tauriApi = {
   listTree: () => invoke<Entry[]>("list_tree"),
   readNote: (path: string) => invoke<string>("read_note", { path }),
   writeNote: (path: string, content: string) => invoke<void>("write_note", { path, content }),
+  fileFormat: (path: string) => invoke<FileFormat>("file_format", { path }),
+  /** Saves `content` stored as `format` from now on; fails, changing nothing, if the text doesn't fit it. */
+  setFileFormat: (path: string, content: string, format: FileFormat) =>
+    invoke<void>("set_file_format", { path, content, format }),
   createNote: (dir: string) => invoke<string>("create_note", { dir }),
   createFolder: (dir: string) => invoke<string>("create_folder", { dir }),
   renameEntry: (path: string, newName: string) => invoke<string>("rename_entry", { path, newName }),

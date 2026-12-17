@@ -51,6 +51,8 @@ pub fn run() {
             vault::list_tree,
             vault::read_note,
             vault::write_note,
+            vault::file_format,
+            vault::set_file_format,
             vault::create_note,
             vault::create_folder,
             vault::rename_entry,

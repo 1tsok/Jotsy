@@ -3,6 +3,7 @@
 
 use chardetng::EncodingDetector;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Eol {
@@ -22,6 +23,40 @@ pub struct Format {
 impl Default for Format {
     fn default() -> Self {
         Self { encoding: UTF_8, bom: false, eol: Eol::Lf }
+    }
+}
+
+/// A format as the window shows and picks it: `encoding` is a WHATWG name ("UTF-8",
+/// "windows-1251"), `eol` is "lf", "crlf" or "cr".
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FormatInfo {
+    pub encoding: String,
+    pub bom: bool,
+    pub eol: String,
+}
+
+impl Format {
+    pub fn info(&self) -> FormatInfo {
+        let eol = match self.eol {
+            Eol::Lf => "lf",
+            Eol::CrLf => "crlf",
+            Eol::Cr => "cr",
+        };
+        FormatInfo { encoding: self.encoding.name().into(), bom: self.bom, eol: eol.into() }
+    }
+
+    pub fn from_info(info: &FormatInfo) -> Result<Self, String> {
+        let encoding = Encoding::for_label(info.encoding.as_bytes()).ok_or_else(|| format!("Unknown encoding {}.", info.encoding))?;
+        let eol = match info.eol.as_str() {
+            "lf" => Eol::Lf,
+            "crlf" => Eol::CrLf,
+            "cr" => Eol::Cr,
+            other => return Err(format!("Unknown line ending {other}.")),
+        };
+        // Only Unicode has a byte order mark, and UTF-16 is only told apart by one.
+        let utf16 = encoding == UTF_16LE || encoding == UTF_16BE;
+        let bom = utf16 || (info.bom && encoding == UTF_8);
+        Ok(Self { encoding, bom, eol })
     }
 }
 
@@ -60,12 +95,23 @@ pub fn encode(text: &str, format: Format) -> Result<Vec<u8>, String> {
     };
     let mark = if format.bom { "\u{feff}" } else { "" };
     raw_encode(&format!("{mark}{text}"), format.encoding).ok_or_else(|| {
-        let bad = text.chars().find(|c| raw_encode(&c.to_string(), format.encoding).is_none()).unwrap_or('?');
         format!(
-            "Not saved: this file is in {}, which has no “{bad}”. Remove it, or use Save as… to make a UTF-8 file.",
-            format.encoding.name()
+            "Not saved: this file is in {}, which has no “{}”. Remove it, or use Save as… to make a UTF-8 file.",
+            format.encoding.name(),
+            missing(&text, format.encoding)
         )
     })
+}
+
+/// The bytes for `text` stored the new way `format`, when the user switches a file to it.
+pub fn convert(text: &str, format: Format) -> Result<Vec<u8>, String> {
+    encode(text, format).map_err(|_| {
+        format!("Can't switch to {}: it has no “{}”. Remove that first.", format.encoding.name(), missing(text, format.encoding))
+    })
+}
+
+fn missing(text: &str, encoding: &'static Encoding) -> char {
+    text.chars().find(|c| raw_encode(&c.to_string(), encoding).is_none()).unwrap_or('?')
 }
 
 fn raw_encode(text: &str, encoding: &'static Encoding) -> Option<Vec<u8>> {
@@ -170,6 +216,22 @@ mod tests {
     fn never_writes_a_character_the_encoding_lacks() {
         let (_, format) = decode(&cp(WINDOWS_1251, UK), None).unwrap();
         assert!(encode("a → b", format).unwrap_err().contains("“→”"));
+    }
+
+    #[test]
+    fn switches_formats() {
+        let (text, format) = decode(UK.as_bytes(), None).unwrap();
+        assert_eq!(format.info(), FormatInfo { encoding: "UTF-8".into(), bom: false, eol: "crlf".into() });
+        let lf = Format::from_info(&FormatInfo { eol: "lf".into(), ..format.info() }).unwrap();
+        assert_eq!(convert(&text, lf).unwrap(), UK.replace("\r\n", "\n").as_bytes());
+        let cp1251 = Format::from_info(&FormatInfo { encoding: "windows-1251".into(), bom: true, eol: "crlf".into() }).unwrap();
+        assert!(!cp1251.bom);
+        assert_eq!(convert(&text, cp1251).unwrap(), cp(WINDOWS_1251, UK));
+        let utf16 = Format::from_info(&FormatInfo { encoding: "UTF-16LE".into(), bom: false, eol: "lf".into() }).unwrap();
+        assert!(utf16.bom);
+        assert_eq!(decode(&convert(&text, utf16).unwrap(), None).unwrap(), (text.clone(), utf16));
+        assert!(convert("a → b", cp1251).unwrap_err().starts_with("Can't switch to windows-1251"));
+        assert!(Format::from_info(&FormatInfo { encoding: "nope".into(), bom: false, eol: "lf".into() }).is_err());
     }
 
     #[test]

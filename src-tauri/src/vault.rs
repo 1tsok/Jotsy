@@ -7,7 +7,7 @@
 //!   them open.
 //! The frontend can never reach an arbitrary absolute path on its own.
 
-use crate::textfile::{self, Format};
+use crate::textfile::{self, Format, FormatInfo};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -558,10 +558,46 @@ pub fn write_note(app: AppHandle, state: State<VaultState>, path: String, conten
     });
     let bytes = textfile::encode(&content, format)?;
     formats.insert(target.clone(), format);
-    // Write to a temp file first, then rename, so a crash never leaves a half-written note.
+    write_whole(&target, bytes)
+}
+
+/// Writes to a temp file first, then renames, so a crash never leaves a half-written note.
+fn write_whole(target: &Path, bytes: Vec<u8>) -> CmdResult<()> {
     let tmp = target.with_extension("jotsy-tmp");
     fs::write(&tmp, bytes).map_err(err)?;
-    fs::rename(&tmp, &target).map_err(err)
+    fs::rename(&tmp, target).map_err(err)
+}
+
+/// How `path` is stored: encoding, byte order mark and line endings.
+#[tauri::command]
+pub fn file_format(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<FormatInfo> {
+    let r = root(&app, &state)?;
+    let file = resolve(&r, &state, &path)?;
+    let formats = state.formats.lock().map_err(err)?;
+    let format = formats.get(&file).copied().or_else(|| {
+        let stored = fs::read(&file).ok().and_then(|b| textfile::decode(&b, None).ok());
+        stored.map(|(_, format)| format)
+    });
+    Ok(format.unwrap_or_default().info())
+}
+
+/// Saves `content` to `path` stored as `format` from now on. Nothing changes if it doesn't fit.
+#[tauri::command]
+pub fn set_file_format(
+    app: AppHandle,
+    state: State<VaultState>,
+    path: String,
+    content: String,
+    format: FormatInfo,
+) -> CmdResult<()> {
+    let r = root(&app, &state)?;
+    let target = resolve(&r, &state, &path)?;
+    let format = Format::from_info(&format)?;
+    let bytes = textfile::convert(&content, format)?;
+    let mut formats = state.formats.lock().map_err(err)?;
+    write_whole(&target, bytes)?;
+    formats.insert(target, format);
+    Ok(())
 }
 
 #[tauri::command]

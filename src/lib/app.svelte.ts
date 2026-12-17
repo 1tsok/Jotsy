@@ -25,6 +25,7 @@ import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
 import { isNewer, type Release } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
+import type { FileFormat } from "./fileformat";
 import { chooseIndent, indentIn, refreshIndent, reindent, setIndentDefaults, INDENT_SIZES, type Indent, type IndentDefaults } from "./codefile";
 
 export type Theme = "system" | "light" | "dark";
@@ -136,6 +137,8 @@ class AppStore {
   cursor = $state({ line: 1, col: 1 });
   /** The active code file's indent, for the status bar; null for a note. */
   indent = $state<Indent | null>(null);
+  /** How the active code file is stored (encoding, line endings); null for a note or while loading. */
+  format = $state<FileFormat | null>(null);
   /** What code files indent with unless they say otherwise (Settings → Editor). */
   indentDefaults = $state(loadIndentDefaults());
   done = $state({ done: 0, total: 0 });
@@ -947,6 +950,7 @@ class AppStore {
     const line = st.doc.lineAt(head);
     this.cursor = { line: line.number, col: head - line.from + 1 };
     this.indent = indentIn(st);
+    this.loadFormat(path);
     if (this.view) {
       this.view.setState(st);
       this.view.dispatch({ effects: EditorView.scrollIntoView(st.selection.main.head, { y: "nearest" }) });
@@ -982,6 +986,7 @@ class AppStore {
         this.active = null;
         this.done = { done: 0, total: 0 };
         this.indent = null;
+        this.format = null;
       }
     }
   }
@@ -1389,6 +1394,49 @@ class AppStore {
       this.splitView.dispatch({ effects: chooseIndent(indent) });
     }
     view.focus();
+  }
+
+  // ---------- File format ----------
+
+  private loadFormat(path: string) {
+    this.format = null;
+    if (isNoteFile(path)) return;
+    api.fileFormat(path).then(
+      (f) => {
+        if (this.active === path) this.format = f;
+      },
+      (e) => this.fail(e),
+    );
+  }
+
+  /**
+   * Saves the active file stored as `format` from now on. Its edits go with it, so a save that
+   * failed because the old encoding lacked a character succeeds this way.
+   */
+  async setFileFormat(format: FileFormat) {
+    const path = this.active;
+    const text = path && this.docText(path);
+    if (!path || text === null) return;
+    const pending = this.timers.has(path);
+    clearTimeout(this.timers.get(path));
+    this.timers.delete(path);
+    this.writing.set(path, (this.writing.get(path) ?? 0) + 1);
+    try {
+      await api.setFileFormat(path, text, format);
+      this.failed.delete(path);
+      if (this.active === path) this.format = format;
+    } catch (e) {
+      this.fail(e);
+      // Edits that were waiting still are: save them the old way, as before.
+      const now = this.docText(path);
+      if (pending && now !== null) this.changed(path, now, true);
+    } finally {
+      const n = (this.writing.get(path) ?? 1) - 1;
+      if (n > 0) this.writing.set(path, n);
+      else this.writing.delete(path);
+      this.updateSaveStatus();
+    }
+    this.view?.focus();
   }
 
   // ---------- Theme ----------

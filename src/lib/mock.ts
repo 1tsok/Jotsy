@@ -3,6 +3,7 @@
 
 import type { DropResult, Entry, SearchHit } from "./api";
 import type { Release } from "./updates";
+import type { FileFormat } from "./fileformat";
 
 const files = new Map<string, string>([
   ["Cupidus/Layout/Notes.md", "`030`\n~~Cupidus lower and back by 50%~~\n~~Crystal further left~~\n\n`050`\nIdle on Allure\nShe levitates\n\n`060`\nDim the body\nStart move A\n"],
@@ -48,6 +49,9 @@ function unique(make: (n: number) => string, exists: (p: string) => boolean) {
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
+/** How files are "stored", for the status bar's format menu. */
+const formats = new Map<string, FileFormat>();
+
 /** Pasted images, as object URLs, by file name. */
 const images = new Map<string, string>();
 
@@ -76,6 +80,15 @@ export const mockApi = {
   listTree: async () => tree(""),
   readNote: async (path: string) => files.get(path) ?? "",
   writeNote: async (path: string, content: string) => void files.set(path, content),
+  fileFormat: async (path: string): Promise<FileFormat> => formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" },
+  setFileFormat: async (path: string, content: string, format: FileFormat) => {
+    // Like windows-1251, the preview's stand-in for a legacy encoding has no arrows.
+    if (format.encoding !== "UTF-8" && !format.encoding.startsWith("UTF-16") && /[^\u0000-\u04ff]/.test(content)) {
+      throw new Error(`Can't switch to ${format.encoding}: the text has characters it lacks.`);
+    }
+    files.set(path, content);
+    formats.set(path, format);
+  },
   createNote: async (dir: string) => {
     const p = unique((n) => join(dir, n === 1 ? "Untitled.md" : `Untitled ${n}.md`), (p) => files.has(p));
     files.set(p, "");
