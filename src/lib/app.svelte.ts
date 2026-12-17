@@ -114,6 +114,8 @@ interface Session {
   active: string | null;
   splitTabs: string[];
   splitPath: string | null;
+  /** Pinned tabs, in either pane. */
+  pinned?: string[];
   expanded: Record<string, boolean>;
   sidebarOpen: boolean;
   /** Cursor position per open note. */
@@ -366,6 +368,7 @@ class AppStore {
       active: this.active,
       splitTabs,
       splitPath: isDiskCopy(this.splitPath) ? (splitTabs[0] ?? null) : this.splitPath,
+      pinned: [...this.pinned].filter((p) => open.includes(p)),
       expanded: this.expanded,
       sidebarOpen: this.sidebarOpen,
       cursors: Object.fromEntries(open.map((p) => [p, this.cursorOf(p)])),
@@ -411,13 +414,14 @@ class AppStore {
     };
     const tabs: string[] = [];
     for (const p of s.tabs ?? []) if (await load(p)) tabs.push(p);
+    for (const p of s.pinned ?? []) this.pinned.add(p);
     // Edits whose tab the session lost still get one.
     for (const p of kept.keys()) if (!tabs.includes(p) && !(s.splitTabs ?? []).includes(p) && (await load(p))) tabs.push(p);
     const splitTabs: string[] = [];
     for (const p of s.splitTabs ?? []) if (await load(p)) splitTabs.push(p);
-    this.tabs = tabs;
+    this.tabs = this.pinnedFirst(tabs);
     if (splitTabs.length) {
-      this.splitTabs = splitTabs;
+      this.splitTabs = this.pinnedFirst(splitTabs);
       this.splitPath = s.splitPath && splitTabs.includes(s.splitPath) ? s.splitPath : splitTabs[0];
     }
     const active = s.active && tabs.includes(s.active) ? s.active : tabs[0];
@@ -629,6 +633,11 @@ class AppStore {
       }
     }
     this.tabs = this.tabs.map(map);
+    for (const k of [...this.pinned]) {
+      if (map(k) === k) continue;
+      this.pinned.delete(k);
+      this.pinned.add(map(k));
+    }
     if (this.active) this.active = map(this.active);
     this.splitTabs = this.splitTabs.map(map);
     if (this.splitPath) this.splitPath = map(this.splitPath);
@@ -1471,8 +1480,8 @@ class AppStore {
       if (!this.tabs.includes(path)) {
         const i = this.active ? this.tabs.indexOf(this.active) : -1;
         // A code file with unsaved edits keeps its tab.
-        if (opts.newTab || i < 0 || this.unsaved.has(this.tabs[i])) {
-          const at = i < 0 ? this.tabs.length : i + 1;
+        if (opts.newTab || i < 0 || this.unsaved.has(this.tabs[i]) || this.pinned.has(this.tabs[i])) {
+          const at = this.newTabIndex(this.tabs, i);
           this.tabs = [...this.tabs.slice(0, at), path, ...this.tabs.slice(at)];
         } else {
           const replaced = this.tabs[i];
@@ -1569,7 +1578,10 @@ class AppStore {
     this.back = this.back.filter((p) => p !== path);
     this.fwd = this.fwd.filter((p) => p !== path);
     this.syncHistory();
-    if (!this.splitTabs.includes(path)) this.dropDoc(path);
+    if (!this.splitTabs.includes(path)) {
+      this.dropDoc(path);
+      this.pinned.delete(path);
+    }
     if (this.diff?.a === path) this.endDiff();
     if (this.active === path) {
       const next = this.tabs[Math.min(i, this.tabs.length - 1)];
@@ -1585,11 +1597,61 @@ class AppStore {
     return true;
   }
 
-  /** Moves a tab to a new index (drag and drop). */
+  /** Moves a tab to a new index (drag and drop), within its group: pinned tabs stay first. */
   moveTab(path: string, toIndex: number) {
-    const rest = this.tabs.filter((p) => p !== path);
-    const i = Math.max(0, Math.min(toIndex, rest.length));
-    this.tabs = [...rest.slice(0, i), path, ...rest.slice(i)];
+    this.tabs = this.moveWithin(this.tabs, path, toIndex);
+  }
+
+  private moveWithin(list: string[], path: string, toIndex: number): string[] {
+    const rest = list.filter((p) => p !== path);
+    const pins = this.pinnedCount(rest);
+    const [lo, hi] = this.pinned.has(path) ? [0, pins] : [pins, rest.length];
+    const i = Math.max(lo, Math.min(toIndex, hi));
+    return [...rest.slice(0, i), path, ...rest.slice(i)];
+  }
+
+  // ---------- Pinned tabs ----------
+
+  /** Pinned tabs: first in their pane, kept when another file opens, not closed by Ctrl+W. */
+  pinned = new SvelteSet<string>();
+
+  isPinned(path: string): boolean {
+    return this.pinned.has(path);
+  }
+
+  /** How many tabs at the start of `list` are pinned. */
+  pinnedCount(list: string[]): number {
+    return list.filter((p) => this.pinned.has(p)).length;
+  }
+
+  /** Pinned tabs first, each group in its own order. */
+  private pinnedFirst(list: string[]): string[] {
+    return [...list.filter((p) => this.pinned.has(p)), ...list.filter((p) => !this.pinned.has(p))];
+  }
+
+  /** Pins a tab (it goes to the end of the pinned ones) or unpins it (to the start of the rest). */
+  togglePin(path: string) {
+    if (this.pinned.has(path)) this.pinned.delete(path);
+    else this.pinned.add(path);
+    const place = (list: string[]) => {
+      if (!list.includes(path)) return list;
+      const rest = list.filter((p) => p !== path);
+      const at = this.pinnedCount(rest);
+      return [...rest.slice(0, at), path, ...rest.slice(at)];
+    };
+    this.tabs = place(this.tabs);
+    this.splitTabs = place(this.splitTabs);
+    this.saveSessionSoon();
+  }
+
+  /** A pane's index for a new tab: after `i`, but never among the pinned tabs before it ends. */
+  private newTabIndex(list: string[], i: number): number {
+    return Math.max(i < 0 ? list.length : i + 1, this.pinnedCount(list));
+  }
+
+  /** Ctrl+W: closes the main pane's active tab, unless it's pinned. */
+  closeActiveTab() {
+    if (this.active && !this.pinned.has(this.active)) void this.close(this.active);
   }
 
   /** A note that can't be opened any more (deleted, moved outside Jotsy) drops out of history. */
@@ -1652,7 +1714,7 @@ class AppStore {
       if (!this.docs.has(path)) this.loadDoc(path, text);
       if (!this.splitTabs.includes(path)) {
         const i = this.splitPath ? this.splitTabs.indexOf(this.splitPath) : -1;
-        const at = i < 0 ? this.splitTabs.length : i + 1;
+        const at = this.newTabIndex(this.splitTabs, i);
         this.splitTabs = [...this.splitTabs.slice(0, at), path, ...this.splitTabs.slice(at)];
       }
       this.openSplitTab(path);
@@ -1686,14 +1748,13 @@ class AppStore {
     if (!this.tabs.includes(path)) {
       if (opts.save !== false) await this.flushOne(path);
       this.dropDoc(path);
+      this.pinned.delete(path);
     }
     return true;
   }
 
   moveSplitTab(path: string, toIndex: number) {
-    const rest = this.splitTabs.filter((p) => p !== path);
-    const i = Math.max(0, Math.min(toIndex, rest.length));
-    this.splitTabs = [...rest.slice(0, i), path, ...rest.slice(i)];
+    this.splitTabs = this.moveWithin(this.splitTabs, path, toIndex);
   }
 
   /** The split pane's editor state for `path`: the kept one (cursor, undo) unless the text changed meanwhile. */

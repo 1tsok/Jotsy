@@ -72,7 +72,7 @@
     newNote: () => app.newNote(),
     newFolder: () => app.newFolder(),
     newTab: () => app.newNote("", { newTab: true }),
-    closeTab: () => app.active && app.close(app.active),
+    closeTab: () => app.closeActiveTab(),
     nextTab: () => stepTab(1),
     prevTab: () => stepTab(-1),
     openFile: () => app.openFile(),

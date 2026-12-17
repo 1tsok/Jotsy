@@ -41,6 +41,8 @@ import {
   Eraser,
   FileDiff,
   GitCompare,
+  Pin,
+  PinOff,
   ScrollText,
   CopyMinus,
   ListX,
@@ -438,15 +440,20 @@ export function tabMenu(path: string, close: () => void): MenuEntry[] {
         "sep",
       ]
     : [];
+  const pinned = app.isPinned(path);
   return [
     ...unsaved,
+    pinned
+      ? { label: "Unpin tab", icon: PinOff, action: () => app.togglePin(path) }
+      : { label: "Pin tab", icon: Pin, action: () => app.togglePin(path) },
+    "sep",
     { label: "Compare with…", icon: GitCompare, action: () => void app.compareWith(path) },
     "sep",
     { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
     { label: "Copy path", icon: Clipboard, action: () => app.copyPath(path, true) },
     "sep",
-    // The hotkey closes the main pane's active tab, whichever tab was clicked.
-    { label: "Close", icon: X, shortcut: path === app.active ? hotkeys.key("closeTab") : undefined, action: close },
+    // The hotkey closes the main pane's active tab, whichever tab was clicked, but not a pinned one.
+    { label: "Close", icon: X, shortcut: path === app.active && !pinned ? hotkeys.key("closeTab") : undefined, action: close },
   ];
 }
 

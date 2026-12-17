@@ -105,8 +105,13 @@ describe("compare", () => {
     await vi.waitFor(() => expect(app.diffChunks.length).toBe(1));
     // The edits stay unsaved, and the disk copy isn't kept for the next start.
     expect(app.unsaved.has("c.py")).toBe(true);
+    const s = app as unknown as { keepsSession: boolean };
+    s.keepsSession = true;
     app.saveSession();
-    expect(JSON.parse(localStorage.getItem("jotsy.session") ?? "{}").splitTabs ?? []).not.toContain(disk);
+    s.keepsSession = false;
+    const saved = JSON.parse(localStorage.getItem("jotsy.session") ?? "{}");
+    expect(saved.tabs).toEqual(["c.py"]);
+    expect(saved.splitTabs).not.toContain(disk);
     // Closing the copy ends the comparison.
     await app.closeSplitTab(disk);
     expect(app.diff).toBeNull();
