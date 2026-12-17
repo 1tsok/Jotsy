@@ -114,6 +114,8 @@ const tauriApi = {
   trashAttachments: (names: string[]) => invoke<void>("trash_attachments", { names }),
   /** Opens a web link in the default browser. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** Windows' Default apps page for Jotsy. */
+  openDefaultApps: () => invoke<void>("open_default_apps"),
   /** The newest release on GitHub; null when it can't be told. */
   latestRelease: fetchLatestRelease,
   /** URL the webview loads an attachment from, given the folder from vaultInfo. */
