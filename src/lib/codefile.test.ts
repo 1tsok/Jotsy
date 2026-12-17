@@ -57,7 +57,7 @@ describe("a code file", () => {
     view.dispatch({ selection: { anchor: 6 } });
     expect(labels()).toEqual([
       "Cut", "Copy", "Paste", "Paste as plain text", "Select all", "-",
-      "Trim trailing whitespace", "Toggle comment", "Go to line…", "-", "Format JSON", "Minify JSON",
+      "Trim trailing whitespace", "Toggle comment", "Lines", "Case", "Go to line…", "-", "Format JSON", "Minify JSON",
     ]);
   });
 

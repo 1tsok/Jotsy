@@ -28,6 +28,7 @@ import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
 import { codeFile, formatJson, indentSource, isCode } from "./codefile";
+import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLinesAsc, sortLinesDesc } from "./lines";
 import { api, baseName, isNoteFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
@@ -1110,6 +1111,14 @@ const codeKeys = Prec.highest(
         done: selectNextOccurrence,
         formatJson: jsonCommand(false),
         minifyJson: jsonCommand(true),
+        upperCase: changeCase("upper"),
+        lowerCase: changeCase("lower"),
+        titleCase: changeCase("title"),
+        joinLines,
+        sortLines: sortLinesAsc,
+        sortLinesDesc,
+        removeDuplicateLines,
+        removeEmptyLines,
       }),
     },
   ]),

@@ -34,6 +34,14 @@ const defs = {
   goToLine: { label: "Go to line…", key: "Ctrl+G" },
   formatJson: { label: "Format JSON", key: "Alt+Shift+F" },
   minifyJson: { label: "Minify JSON", key: "" },
+  upperCase: { label: "UPPERCASE in code", key: "Ctrl+Shift+U" },
+  lowerCase: { label: "lowercase in code", key: "Ctrl+U" },
+  titleCase: { label: "Title Case in code", key: "" },
+  joinLines: { label: "Join lines in code", key: "Ctrl+J" },
+  sortLines: { label: "Sort lines A→Z in code", key: "" },
+  sortLinesDesc: { label: "Sort lines Z→A in code", key: "" },
+  removeDuplicateLines: { label: "Remove duplicate lines in code", key: "" },
+  removeEmptyLines: { label: "Remove empty lines in code", key: "" },
 } satisfies Record<string, HotkeyCommand>;
 
 export type CommandId = keyof typeof defs;
