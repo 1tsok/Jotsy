@@ -1080,6 +1080,41 @@ class AppStore {
     }
   }
 
+  /**
+   * Ctrl+P: any file by name. Open tabs first, then recent files from outside the vault,
+   * then every file in the vault.
+   */
+  async quickOpen() {
+    await this.loadRecent();
+    const RECENT = "\0recent:";
+    // Files outside the vault are "ext:" plus their absolute path.
+    const bare = (p: string) => (isExternal(p) ? p.slice(4) : p);
+    const where = (p: string) => {
+      const i = p.replace(/\\/g, "/").lastIndexOf("/");
+      return i < 0 ? "" : /^[a-z]:|^\//i.test(p) ? folderHint(p) : p.slice(0, i);
+    };
+    const seen = new Set<string>();
+    const options: PickOption[] = [];
+    const add = (value: string, id: string) => {
+      const path = bare(id);
+      const key = path.replace(/\\/g, "/").toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({ value, label: fileName(path), hint: where(path) });
+    };
+    for (const p of [...this.tabs, ...(this.splitTabs ?? [])]) if (!isDiskCopy(p)) add(p, p);
+    for (const abs of this.recent) add(RECENT + abs, abs);
+    const walk = (entries: Entry[]) => {
+      for (const e of entries) e.is_dir ? walk(e.children) : add(e.path, e.path);
+    };
+    walk(this.tree);
+    const picked = await this.pick({ title: "Go to file", placeholder: "Type a file name", options });
+    if (!picked) return;
+    if (picked.startsWith(RECENT)) await this.openRecent(picked.slice(RECENT.length));
+    else if (this.tabs.includes(picked)) await this.activate(picked);
+    else await this.open(picked, { newTab: true });
+  }
+
   /** "More recent files…": the whole list, searchable, with a way to clear it. */
   async pickRecent() {
     await this.loadRecent();

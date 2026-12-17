@@ -29,6 +29,7 @@ import {
   type BlockInfo,
 } from "@codemirror/view";
 import { changeGutter } from "./changemarks";
+import { vscodeKeys } from "./vscodekeys";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
@@ -559,6 +560,9 @@ const codeLook = EditorView.theme({
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
   ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)" },
+  // Indent guides on the left edge of their column (the plugin draws them half a character in),
+  // and above the current line's highlight and the selection, as in VS Code.
+  ".cm-indent-markers::before": { left: "-0.5ch", zIndex: "0" },
   ".cm-foldGutter .cm-gutterElement": { display: "flex", alignItems: "center", justifyContent: "center", width: "14px", cursor: "pointer" },
   // Arrows show under the pointer; a folded block keeps its arrow.
   ".cm-fold-open": { opacity: "0", transition: "opacity 0.15s" },
@@ -610,6 +614,7 @@ export function codeFile(name: string, text: string): Extension {
     rectangularSelection(),
     crosshairCursor(),
     keymap.of([...closeBracketsKeymap, ...foldKeymap]),
+    vscodeKeys,
     isJsonName(name) ? [jsonLint, jsonFacet.of(true)] : [],
     language.of(ready ?? []),
     loader,
