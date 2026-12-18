@@ -1,6 +1,6 @@
 [package]
 name = "jotsy"
-version = "1.6.0"
+version = "1.7.0"
 description = "A lightweight notes editor for quick, short notes"
 authors = ["Jotsy"]
 license = "MIT"
@@ -26,6 +26,7 @@ tauri-plugin-single-instance = "2"
 # Old encodings (windows-1251, UTF-16…): reading and writing them, and telling them apart.
 encoding_rs = "0.8"
 chardetng = "0.1"
+tauri-plugin-updater = "2"
 
 # Only to ask WebView2 for the paths of dropped files; the same versions Tauri uses.
 [target.'cfg(windows)'.dependencies]

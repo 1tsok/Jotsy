@@ -6,7 +6,8 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fileLanguage } from "./codelang";
 import { mockApi } from "./mock";
-import { fetchLatestRelease } from "./updates";
+import { check } from "@tauri-apps/plugin-updater";
+import type { UpdateHandle } from "./updates";
 import type { FileFormat } from "./fileformat";
 import type { ConfigFile } from "./editorconfig";
 
@@ -123,8 +124,8 @@ const tauriApi = {
   fileStamp: (path: string) => invoke<string>("file_stamp", { path }),
   /** Windows' Default apps page for Jotsy. */
   openDefaultApps: () => invoke<void>("open_default_apps"),
-  /** The newest release on GitHub; null when it can't be told. */
-  latestRelease: fetchLatestRelease,
+  /** A newer, signed release from latest.json on GitHub; null when Jotsy is up to date. Throws offline. */
+  checkUpdate,
   /** URL the webview loads an attachment from, given the folder from vaultInfo. */
   attachmentUrl: (dir: string, name: string) => convertFileSrc(`${dir}\\${name}`),
 };
@@ -215,4 +216,22 @@ export function crumbParts(path: string): string[] {
 export function fileKind(path: string): string {
   if (isMarkdownFile(path)) return "Markdown";
   return fileLanguage(baseName(path))?.name ?? "Plain text";
+}
+
+async function checkUpdate(): Promise<UpdateHandle | null> {
+  const update = await check();
+  if (!update) return null;
+  return {
+    version: update.version,
+    notes: update.body ?? "",
+    async download(progress) {
+      let done = 0;
+      let total: number | undefined;
+      await update.download((e) => {
+        if (e.event === "Started") total = e.data.contentLength;
+        else if (e.event === "Progress") progress((done += e.data.chunkLength), total);
+      });
+    },
+    install: (restart) => update.install({ restartAfterInstall: restart }),
+  };
 }
