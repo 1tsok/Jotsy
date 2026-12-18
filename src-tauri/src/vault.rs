@@ -821,7 +821,9 @@ pub fn rename_entry(app: AppHandle, state: State<VaultState>, path: String, new_
         return Err("That name can't be used. Try another.".into());
     }
     let r = root(&app, &state)?;
-    let from = resolve_item(&r, &path)?;
+    // A file opened from outside the vault is renamed where it is, from its tab.
+    let outside = path.starts_with(EXT_PREFIX);
+    let from = if outside { resolve(&r, &state, &path)? } else { resolve_item(&r, &path)? };
     let parent = from.parent().ok_or("Invalid path")?;
     // Keep the original extension unless the user typed a known one themselves.
     // "Release v1.2" is a bare name, not a file with the extension "2".
@@ -837,7 +839,41 @@ pub fn rename_entry(app: AppHandle, state: State<VaultState>, path: String, new_
         return Err("That name's already taken. Try another.".into());
     }
     fs::rename(&from, &to).map_err(err)?;
+    // The encoding and line endings it was read with stay with the file.
+    let mut formats = state.formats.lock().map_err(err)?;
+    if let Some(format) = formats.remove(&from) {
+        formats.insert(to.clone(), format);
+    }
+    drop(formats);
+    if outside {
+        forget_outside(&app, &state, &from);
+        // Grants the new name, and puts it in "Open recent" and the tabs that reopen.
+        return to_id(&app, &r, &state, &to);
+    }
     Ok(to_rel(&r, &to))
+}
+
+/// Drops an outside file's old name everywhere Jotsy kept it; best effort, as the rename is done.
+fn forget_outside(app: &AppHandle, state: &State<VaultState>, abs: &Path) {
+    if let Ok(mut allowed) = state.allowed.lock() {
+        allowed.remove(abs);
+    }
+    if let Ok(file) = outside_files(app) {
+        let mut saved = read_outside(&file);
+        if saved.remove(abs) {
+            let _ = write_outside(&file, &saved);
+        }
+    }
+    if let Ok(file) = recent_store(app) {
+        let mut list = read_recent(&file);
+        let before = list.len();
+        list.retain(|p| p != abs);
+        if list.len() != before {
+            if let Ok(text) = serde_json::to_string(&list) {
+                let _ = fs::write(&file, text);
+            }
+        }
+    }
 }
 
 /// Duplicates a file or folder next to itself: `Notes 2.md`, `Notes 3.md`…

@@ -436,7 +436,7 @@ export function tabMenu(path: string, close: () => void, split = false): MenuEnt
   if (isDiskCopy(path)) return [{ label: "Close", icon: X, action: close }];
   const unsaved: MenuEntry[] = app.unsaved.has(path)
     ? [
-        { label: "Save", icon: Save, shortcut: path === app.active ? hotkeys.key("save") : undefined, action: () => void app.saveFile(path) },
+        { label: "Save", icon: Save, shortcut: hotkeys.key("save"), action: () => void app.saveFile(path) },
         { label: "Revert file", icon: Undo2, action: () => app.revert(path) },
         { label: "Compare with disk", icon: FileDiff, action: () => app.compareWithDisk(path) },
         "sep",
@@ -448,14 +448,16 @@ export function tabMenu(path: string, close: () => void, split = false): MenuEnt
     pinned
       ? { label: "Unpin tab", icon: PinOff, action: () => app.togglePin(path) }
       : { label: "Pin tab", icon: Pin, action: () => app.togglePin(path) },
+    // The key is a hint, shown on every tab: F2 renames the open file.
+    { label: "Rename…", icon: Pencil, shortcut: hotkeys.key("rename"), action: () => void (app.renamingTab = path) },
     "sep",
     { label: "Compare with…", icon: GitCompare, action: () => void app.compareWith(path) },
     "sep",
     { label: "Show in Explorer", icon: FolderOpen, action: () => app.reveal(path) },
     { label: "Copy path", icon: Clipboard, action: () => app.copyPath(path, true) },
     "sep",
-    // The hotkey closes the main pane's active tab, whichever tab was clicked, but not a pinned one.
-    { label: "Close", icon: X, shortcut: path === app.active && !pinned ? hotkeys.key("closeTab") : undefined, action: close },
+    // Keys in menus are hints, shown on every tab, though they act on the active one.
+    { label: "Close", icon: X, shortcut: hotkeys.key("closeTab"), action: close },
     // Pinned tabs stay open whichever of these is used.
     { label: "Close others", icon: SquareX, action: () => void app.closeTabs(path, "others", split) },
     { label: "Close to the right", icon: ArrowRightToLine, action: () => void app.closeTabs(path, "right", split) },

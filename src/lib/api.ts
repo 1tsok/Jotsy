@@ -187,13 +187,20 @@ export function parentDir(path: string): string {
 }
 
 const NOTE_RE = /\.(md|markdown|txt)$/i;
+const MARKDOWN_RE = /\.(md|markdown)$/i;
 
-/** Whether a file is a note; anything else opens as code. */
+/** Whether a file is a note in the vault's sense: listed, named without its extension. */
 export const isNoteFile = (path: string) => NOTE_RE.test(path);
 
-/** "Cupidus/Layout/Notes.md" -> "Notes" */
+/**
+ * Whether a file is shown as formatted Markdown; anything else, .txt included, opens as text
+ * with code-editor tools, so every character shows as written.
+ */
+export const isMarkdownFile = (path: string) => MARKDOWN_RE.test(path);
+
+/** "Cupidus/Layout/Notes.md" -> "Notes"; a .txt file keeps its extension, as code files do. */
 export function displayName(path: string): string {
-  return baseName(path).replace(NOTE_RE, "");
+  return baseName(path).replace(MARKDOWN_RE, "");
 }
 
 /** Folder parts shown in the breadcrumb row. */
@@ -206,6 +213,6 @@ export function crumbParts(path: string): string[] {
 }
 
 export function fileKind(path: string): string {
-  if (!isNoteFile(path)) return fileLanguage(baseName(path))?.name ?? "Plain text";
-  return /\.txt$/i.test(path) ? "Plain text" : "Markdown";
+  if (isMarkdownFile(path)) return "Markdown";
+  return fileLanguage(baseName(path))?.name ?? "Plain text";
 }

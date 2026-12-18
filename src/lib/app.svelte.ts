@@ -9,7 +9,7 @@ import {
   api,
   parentDir,
   displayName,
-  isNoteFile,
+  isMarkdownFile,
   baseName,
   isExternal,
   isTauri,
@@ -100,7 +100,7 @@ const countLines = (s: string) => s.split("\n").length - (s.endsWith("\n") ? 1 :
 const BACKUP_DELAY_MS = 1000;
 
 /** Code files wait for Ctrl+S; notes save themselves. */
-const isCodePath = (path: string) => !isNoteFile(path);
+const isCodePath = (path: string) => !isMarkdownFile(path);
 
 export const SIDEBAR_DEFAULT = 240;
 const SIDEBAR_MIN = 180;
@@ -208,6 +208,8 @@ class AppStore {
   private fileTarget = $state<string | null>(null);
   private expandTimer: ReturnType<typeof setTimeout> | undefined;
   renamingPath = $state<string | null>(null);
+  /** The tab whose name is being edited in the tab itself (Rename… in its menu). */
+  renamingTab = $state<string | null>(null);
   sortAsc = $state(true);
   autoReveal = $state(localStorage.getItem("jotsy.autoReveal") !== "false");
   error = $state<string | null>(null);
@@ -604,6 +606,17 @@ class AppStore {
     // Escape also closes the field, so its blur doesn't rename either.
     if (this.renamingPath !== path) return;
     this.renamingPath = null;
+    await this.renameFile(path, newName);
+  }
+
+  /** Same as rename, from the name field in a tab. */
+  async renameTab(path: string, newName: string) {
+    if (this.renamingTab !== path) return;
+    this.renamingTab = null;
+    await this.renameFile(path, newName);
+  }
+
+  private async renameFile(path: string, newName: string) {
     const name = newName.trim();
     if (!name || name === baseName(path) || name === displayName(path)) return;
     try {
@@ -613,7 +626,8 @@ class AppStore {
       this.applyMode(path, next);
       this.reloadRules();
       await this.refreshTree();
-      this.selectedPath = next;
+      if (isExternal(next)) void this.loadRecent();
+      else this.selectedPath = next;
     } catch (e) {
       this.fail(e);
     }
@@ -1187,7 +1201,7 @@ class AppStore {
   /** Puts every editor state of a file renamed `from` → `path` into the mode its new name calls for. */
   private applyMode(from: string, path: string) {
     const doc = this.docs.get(path);
-    if (!doc || (isNoteFile(from) && isNoteFile(path))) return;
+    if (!doc || isMarkdownFile(from) === isMarkdownFile(path)) return;
     const spec = { effects: modeEffect(path, this.docText(path) ?? "") };
     if (this.active === path && this.view) this.view.dispatch(spec);
     else doc.state = doc.state.update(spec).state;
@@ -2448,7 +2462,7 @@ class AppStore {
 
   private loadFormat(path: string) {
     this.format = null;
-    if (isNoteFile(path) || isDiskCopy(path)) return;
+    if (isMarkdownFile(path) || isDiskCopy(path)) return;
     api.fileFormat(path).then(
       (f) => {
         if (this.active === path) this.format = f;

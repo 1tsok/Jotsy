@@ -32,7 +32,7 @@ import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
 import { codeFile, formatJson, indentSource, isCode } from "./codefile";
 import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLinesAsc, sortLinesDesc } from "./lines";
-import { api, baseName, isNoteFile } from "./api";
+import { api, baseName, isMarkdownFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
 import { imageMarkdown, isStorableImage, newImageStem, saveImage } from "./attachments";
 import { diffMarks } from "./diffview";
@@ -1342,7 +1342,7 @@ const noteMode: Extension = [
 const mode = new Compartment();
 const modeFor = (path: string, text: string): Extension =>
   // Notes always wrap; code files as Settings say (codeFile).
-  isNoteFile(path) ? [noteMode, EditorView.lineWrapping] : [codeFile(baseName(path), text), codeKeys];
+  isMarkdownFile(path) ? [noteMode, EditorView.lineWrapping] : [codeFile(baseName(path), text), codeKeys];
 
 /** Switches a state to the mode its file's name calls for. */
 export const modeEffect = (path: string, text: string) => mode.reconfigure(modeFor(path, text));
