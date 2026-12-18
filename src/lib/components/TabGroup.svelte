@@ -174,6 +174,28 @@
       if (!app.isPinned(path)) onClose(path);
     }
   }
+
+  /** Focuses the name field with the name selected up to its extension, as Explorer does. */
+  function focusName(node: HTMLInputElement) {
+    node.focus();
+    const dot = node.value.lastIndexOf(".");
+    node.setSelectionRange(0, dot > 0 ? dot : node.value.length);
+  }
+
+  function onRenameKey(e: KeyboardEvent, path: string) {
+    // Keys typed in the field belong to it, not to the tab or the hotkeys.
+    e.stopPropagation();
+    const input = e.currentTarget as HTMLInputElement;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void app.renameTab(path, input.value).then(() => app.focusEditor());
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      app.renamingTab = null;
+      app.focusEditor();
+    }
+  }
 </script>
 
 {#snippet tabEl(path: string)}
@@ -195,7 +217,22 @@
     oncontextmenu={(e) => onContextMenu(e, path)}
   >
     <span class="kind" role="img" aria-label={icon.label}><icon.Icon size={14} strokeWidth={1.75} /></span>
-    <span class="tab-name">{app.tabLabel(path)}</span>
+    {#if app.renamingTab === path}
+      <input
+        class="tab-name rename"
+        value={app.tabLabel(path)}
+        aria-label="New name"
+        use:focusName
+        onkeydown={(e) => onRenameKey(e, path)}
+        onblur={(e) => app.renameTab(path, e.currentTarget.value)}
+        onpointerdown={(e) => e.stopPropagation()}
+        onmousedown={(e) => e.stopPropagation()}
+        onclick={(e) => e.stopPropagation()}
+        oncontextmenu={(e) => e.stopPropagation()}
+      />
+    {:else}
+      <span class="tab-name">{app.tabLabel(path)}</span>
+    {/if}
     {#if app.isPinned(path)}
       <!-- A pinned tab has no close button: its pin unpins it. -->
       <button
@@ -349,7 +386,27 @@
     position: relative;
     z-index: 1;
   }
+  /* As wide as the name typed in it, up to the tab's own limit; the close button stays right. */
+  .tab-name.rename {
+    flex: 0 1 auto;
+    field-sizing: content;
+    min-width: 4ch;
+  }
+  .rename {
+    height: 20px;
+    margin: 0 auto 0 calc(-1 * var(--gap-1));
+    padding: 0 var(--gap-1);
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    background: var(--bg-editor);
+    color: var(--text-1);
+    font: inherit;
+    outline: none;
+  }
   .tab-name {
+    /* Takes the room a short name leaves, so the close button sits at the tab's right edge. */
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

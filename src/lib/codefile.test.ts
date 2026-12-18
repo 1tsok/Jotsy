@@ -19,7 +19,7 @@ import {
   trimTrailing,
   type FinalNewline,
 } from "./codefile";
-import { api, fileKind } from "./api";
+import { api, displayName, fileKind } from "./api";
 import { app } from "./app.svelte";
 import { editorMenu } from "./menus";
 
@@ -320,12 +320,20 @@ describe("a code file", () => {
     app.attachView((view = new EditorView({ parent: document.body })));
     await app.open(path);
     expect(isCode(view.state)).toBe(true);
-    const copy = vi.spyOn(api, "copyToVault").mockResolvedValue("test.json.txt");
+    const copy = vi.spyOn(api, "copyToVault").mockResolvedValue("test.md");
     await app.copyToVault(path);
     copy.mockRestore();
-    expect(app.active).toBe("test.json.txt");
+    expect(app.active).toBe("test.md");
     expect(isCode(view.state)).toBe(false);
   });
+});
+
+it("shows a .txt file as written, not as Markdown", () => {
+  open("ext:C:\\old\\p.txt", "connect to server\n-----\n**b**");
+  expect(isCode(view.state)).toBe(true);
+  expect(view.contentDOM.textContent).toBe("connect to server-----**b**");
+  expect(fileKind("p.txt")).toBe("Plain text");
+  expect(["a/p.txt", "a/Notes.md", "ext:C:\\x\\tool.py"].map(displayName)).toEqual(["p.txt", "Notes", "tool.py"]);
 });
 
 it("leaves notes as they were", () => {

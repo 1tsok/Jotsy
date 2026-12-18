@@ -103,7 +103,12 @@
   /** Renames the focused or selected item, or the open note when focus is in the editor. */
   function rename(from: HTMLElement) {
     const row = from.closest<HTMLElement>(".row[data-path]")?.dataset.path;
-    const target = row ?? app.selectedPath ?? (app.active && !isExternal(app.active) ? app.active : null);
+    // A file from outside the vault has no row in the sidebar: its tab takes the new name.
+    if (!row && !app.selectedPath && app.active && isExternal(app.active)) {
+      app.renamingTab = app.active;
+      return;
+    }
+    const target = row ?? app.selectedPath ?? app.active;
     if (!target) return;
     app.sidebarOpen = true;
     app.sidebarMode = "files";
@@ -117,7 +122,7 @@
     if (app.modal || app.settingsOpen || app.aboutOpen || app.ctx) return;
     const from = e.target instanceof HTMLElement ? e.target : document.body;
     // Keys typed while renaming belong to the name field.
-    if (from.closest(".row[data-path] input")) return;
+    if (from.closest(".row[data-path] input, .tab input")) return;
     const combo = comboOf(e);
     const id = hotkeys.command(combo);
     if (id === "rename") {
