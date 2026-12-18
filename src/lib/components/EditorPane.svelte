@@ -119,7 +119,6 @@
           {app.done.done} of {app.done.total} done
         </span>
       {/if}
-      <span>{fileKind(app.active)}</span>
       <button class="stat push" title={hotkeys.hint("Go to line", "goToLine")} onclick={() => app.askGoToLine()}>
         Ln {app.cursor.line}, Col {app.cursor.col}
       </button>
@@ -133,6 +132,8 @@
           {formatLabel(app.format)}
         </button>
       {/if}
+      <!-- After the encoding, as VS Code has it. -->
+      <span>{fileKind(app.active)}</span>
       {#if follow !== undefined && app.active}
         {@const path = app.active}
         <button
@@ -275,9 +276,6 @@
     align-items: center;
     gap: 6px;
   }
-  .push {
-    margin-left: auto;
-  }
   .stat {
     height: 20px;
     margin: 0 calc(-1 * var(--gap-2));
@@ -285,6 +283,10 @@
     border-radius: var(--radius-sm);
     font: inherit;
     color: inherit;
+  }
+  /* After .stat, whose margin would undo it: the rest of the bar sits on the right. */
+  .push {
+    margin-left: auto;
   }
   .stat:hover {
     background: var(--hover);
