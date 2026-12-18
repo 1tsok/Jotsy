@@ -34,6 +34,7 @@ import {
 } from "@codemirror/view";
 import { changeGutter } from "./changemarks";
 import { vscodeKeys } from "./vscodekeys";
+import { minimapExt } from "./minimap";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
@@ -387,6 +388,16 @@ const guidesExt = (on: boolean): Extension =>
       })
     : [];
 
+let showMinimap = true;
+const minimapConf = new Compartment();
+
+/** Sets whether code files show the minimap; see `refreshMinimap` for files already open. */
+export function setMinimap(on: boolean) {
+  showMinimap = on;
+}
+export const refreshMinimap = (state: EditorState): StateEffect<unknown> | null =>
+  isCode(state) ? minimapConf.reconfigure(minimapExt(showMinimap)) : null;
+
 /** Sets whether code files show indent guides; see `refreshGuides` for files already open. */
 export function setIndentGuides(on: boolean) {
   showGuides = on;
@@ -648,6 +659,7 @@ export function codeFile(name: string, text: string): Extension {
     numbersConf.of(numbersExt(showNumbers)),
     changeGutter,
     guidesConf.of(guidesExt(showGuides)),
+    minimapConf.of(minimapExt(showMinimap)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),
     codeFolding(),

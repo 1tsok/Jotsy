@@ -47,6 +47,8 @@ import {
   setWrapCode as setWrapDefault,
   setIndentGuides as setGuidesDefault,
   refreshGuides,
+  setMinimap as setMinimapDefault,
+  refreshMinimap,
   refreshNumbers,
   refreshWrap,
   formatJson,
@@ -156,6 +158,7 @@ const WHITESPACE_BACK_KEY = "jotsy.whitespaceBack";
 const LINE_NUMBERS_KEY = "jotsy.lineNumbers";
 const WRAP_KEY = "jotsy.wrapCode";
 const GUIDES_KEY = "jotsy.indentGuides";
+const MINIMAP_KEY = "jotsy.minimap";
 
 /** A saved On/Off setting, handed to the editor before any file opens. */
 function loadFlag(key: string, fallback: boolean, apply: (on: boolean) => void): boolean {
@@ -253,6 +256,7 @@ class AppStore {
   wrapCode = $state(loadFlag(WRAP_KEY, false, setWrapDefault));
   /** Code files show indent guides (Settings → Editor). */
   indentGuides = $state(loadFlag(GUIDES_KEY, true, setGuidesDefault));
+  minimap = $state(loadFlag(MINIMAP_KEY, true, setMinimapDefault));
   /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
   trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
   /** How code files end, seen to at the same moments as trimming (Settings → Editor). */
@@ -2341,6 +2345,13 @@ class AppStore {
     localStorage.setItem(WRAP_KEY, String(on));
     setWrapDefault(on);
     this.updateEditors(refreshWrap);
+  }
+
+  setMinimap(on: boolean) {
+    this.minimap = on;
+    localStorage.setItem(MINIMAP_KEY, String(on));
+    setMinimapDefault(on);
+    this.updateEditors(refreshMinimap);
   }
 
   setIndentGuides(on: boolean) {

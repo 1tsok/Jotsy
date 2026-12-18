@@ -197,6 +197,19 @@
         </div>
         <div class="field">
           <div class="text">
+            <span>Minimap</span>
+            <span class="hint">In code files: the whole file in small on the right, with changes and search results. Click or drag it to scroll.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Minimap">
+            {#each [{ on: true, label: "On" }, { on: false, label: "Off" }] as o}
+              <button role="radio" aria-checked={app.minimap === o.on} class:on={app.minimap === o.on} onclick={() => app.setMinimap(o.on)}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
             <span>Indent guides</span>
             <span class="hint">In code files: a line per indent level, brighter for the block with the cursor.</span>
           </div>

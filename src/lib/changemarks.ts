@@ -88,6 +88,14 @@ const changeField = StateField.define<RangeSet<ChangeMarker>>({
   },
 });
 
+/** The marked lines of a code file, by where they start: for the minimap. */
+export function changedLines(state: EditorState): { from: number; kind: Kind }[] {
+  const marks = state.field(changeField, false);
+  const out: { from: number; kind: Kind }[] = [];
+  marks?.between(0, state.doc.length, (from, _to, m) => void out.push({ from, kind: m.kind }));
+  return out;
+}
+
 /** Works the marks out again a moment after typing stops. */
 const refresher = ViewPlugin.fromClass(
   class {
