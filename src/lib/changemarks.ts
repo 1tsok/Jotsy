@@ -113,6 +113,8 @@ const refresher = ViewPlugin.fromClass(
 );
 
 const changeLook = EditorView.baseTheme({
+  // The column keeps its width with no mark in view, so the text doesn't move as marks scroll by.
+  ".cm-changeGutter": { width: "4px" },
   ".cm-changeGutter .cm-gutterElement": { width: "4px", padding: "0", position: "relative" },
   ".cm-change-mark-added, .cm-change-mark-changed": { position: "absolute", inset: "1px 0", width: "3px", borderRadius: "1px" },
   ".cm-change-mark-added": { backgroundColor: "var(--diff-added, #3fa66a)" },
