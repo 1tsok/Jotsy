@@ -618,7 +618,8 @@ const codeLook = EditorView.theme({
   ".cm-gutters": { backgroundColor: "var(--bg-editor)", border: "none", color: "var(--text-3)", fontSize: "0.82em" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)" },
+  // Not under the lines' left gap: the highlight starts where the text does, as a selection does.
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)", backgroundClip: "content-box" },
   // Indent guides on the left edge of their column (the plugin draws them half a character in),
   // and above the current line's highlight and the selection, as in VS Code.
   ".cm-indent-markers::before": { left: "calc(var(--gap-2) - 0.5ch)", zIndex: "0" },
