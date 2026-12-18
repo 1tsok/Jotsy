@@ -34,6 +34,7 @@ import {
 } from "@codemirror/view";
 import { changeGutter } from "./changemarks";
 import { vscodeKeys } from "./vscodekeys";
+import { minimapExt } from "./minimap";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
@@ -387,6 +388,16 @@ const guidesExt = (on: boolean): Extension =>
       })
     : [];
 
+let showMinimap = true;
+const minimapConf = new Compartment();
+
+/** Sets whether code files show the minimap; see `refreshMinimap` for files already open. */
+export function setMinimap(on: boolean) {
+  showMinimap = on;
+}
+export const refreshMinimap = (state: EditorState): StateEffect<unknown> | null =>
+  isCode(state) ? minimapConf.reconfigure(minimapExt(showMinimap)) : null;
+
 /** Sets whether code files show indent guides; see `refreshGuides` for files already open. */
 export function setIndentGuides(on: boolean) {
   showGuides = on;
@@ -600,14 +611,18 @@ export function formatJson(view: EditorView, minify = false): string | null {
 const codeLook = EditorView.theme({
   ".cm-scroller": { fontFamily: "var(--font-mono)" },
   // Code uses the whole width from the left, next to its line numbers, unlike a note's centered column.
-  ".cm-content.cm-content": { fontSize: "0.9em", maxWidth: "none", margin: "0", padding: "0 var(--gap-4) 0 var(--gap-2)" },
+  // The left gap is on the lines, not the content: CodeMirror draws a selection from the
+  // lines' padding edge, so this way it starts where the text does.
+  ".cm-content.cm-content": { fontSize: "0.9em", maxWidth: "none", margin: "0", padding: "0 var(--gap-4) 0 0" },
+  ".cm-line.cm-line": { paddingLeft: "var(--gap-2)" },
   ".cm-gutters": { backgroundColor: "var(--bg-editor)", border: "none", color: "var(--text-3)", fontSize: "0.82em" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)" },
+  // Not under the lines' left gap: the highlight starts where the text does, as a selection does.
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)", backgroundClip: "content-box" },
   // Indent guides on the left edge of their column (the plugin draws them half a character in),
   // and above the current line's highlight and the selection, as in VS Code.
-  ".cm-indent-markers::before": { left: "-0.5ch", zIndex: "0" },
+  ".cm-indent-markers::before": { left: "calc(var(--gap-2) - 0.5ch)", zIndex: "0" },
   ".cm-foldGutter .cm-gutterElement": { display: "flex", alignItems: "center", justifyContent: "center", width: "14px", cursor: "pointer" },
   // Arrows show under the pointer; a folded block keeps its arrow.
   ".cm-fold-open": { opacity: "0", transition: "opacity 0.15s" },
@@ -648,6 +663,7 @@ export function codeFile(name: string, text: string): Extension {
     numbersConf.of(numbersExt(showNumbers)),
     changeGutter,
     guidesConf.of(guidesExt(showGuides)),
+    minimapConf.of(minimapExt(showMinimap)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),
     codeFolding(),

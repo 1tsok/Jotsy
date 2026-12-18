@@ -1,0 +1,262 @@
+// The minimap in code files: the whole file in tiny colored lines on the right, as in VS Code,
+// with the part on screen, the change marks and the search hits. Click or drag to scroll.
+
+import { Facet, type Extension } from "@codemirror/state";
+import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
+import { highlightTree, type Highlighter } from "@lezer/highlight";
+import { getSearchQuery, searchPanelOpen } from "@codemirror/search";
+import { changedLines } from "./changemarks";
+
+/** How code is colored, handed in by the editor (it owns the highlight style). */
+export const minimapHighlighter = Facet.define<Highlighter, Highlighter | null>({
+  combine: (v) => v[0] ?? null,
+});
+
+export const MINIMAP_WIDTH = 90;
+/** Room on the left for the change marks, in CSS pixels. */
+const TEXT_X = 5;
+const MAX_HITS = 5000;
+
+/** Which lines the map shows, and where the part on screen is, in map lines. */
+export function mapWindow(o: { lines: number; fit: number; first: number; visible: number; scrolled: number }) {
+  const start = o.lines <= o.fit ? 0 : Math.round(o.scrolled * (o.lines - o.fit));
+  return { start, sliderTop: o.first - 1 - start, sliderLines: Math.max(1, o.visible) };
+}
+
+class Minimap {
+  dom: HTMLElement;
+  canvas: HTMLCanvasElement;
+  /** Colors by highlight class, read from the page so they follow the theme. */
+  colors = new Map<string, string>();
+  start = 0;
+  /** One map line in CSS pixels, as last drawn: for clicks. */
+  lineH = 3;
+  frame = 0;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  onScroll = () => this.schedule();
+  // Missing in tests (jsdom).
+  resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.schedule());
+
+  constructor(readonly view: EditorView) {
+    this.dom = document.createElement("div");
+    this.dom.className = "cm-minimap";
+    this.dom.setAttribute("aria-hidden", "true");
+    this.canvas = document.createElement("canvas");
+    this.dom.appendChild(this.canvas);
+    view.dom.appendChild(this.dom);
+    view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true });
+    this.resize?.observe(this.dom);
+    this.dom.addEventListener("mousedown", (e) => this.press(e));
+    this.schedule();
+  }
+
+  update(u: ViewUpdate) {
+    if (u.docChanged) {
+      // Colors and marks settle a moment after typing.
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.schedule(), 120);
+      return;
+    }
+    if (u.viewportChanged || u.geometryChanged || u.transactions.length) this.schedule();
+  }
+
+  schedule() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.draw();
+    });
+  }
+
+  /** The highlight class's color, as the editor shows it. */
+  color(cls: string, fallback: string): string {
+    let c = this.colors.get(cls);
+    if (c === undefined) {
+      const probe = document.createElement("span");
+      probe.className = cls;
+      this.view.contentDOM.appendChild(probe);
+      c = getComputedStyle(probe).color || fallback;
+      probe.remove();
+      this.colors.set(cls, c);
+    }
+    return c;
+  }
+
+  /** What part of the file is on screen. */
+  screen() {
+    const { view } = this;
+    const scroller = view.scrollDOM;
+    const top = scroller.scrollTop - view.documentPadding.top;
+    const doc = view.state.doc;
+    const first = doc.lineAt(view.lineBlockAtHeight(Math.max(0, top)).from).number;
+    const last = doc.lineAt(view.lineBlockAtHeight(Math.max(0, top + scroller.clientHeight - 1)).from).number;
+    const room = scroller.scrollHeight - scroller.clientHeight;
+    return { first, visible: last - first + 1, scrolled: room > 0 ? Math.min(1, Math.max(0, scroller.scrollTop / room)) : 0 };
+  }
+
+  draw() {
+    const { view, canvas } = this;
+    const state = view.state;
+    const doc = state.doc;
+    const w = this.dom.clientWidth;
+    const h = this.dom.clientHeight;
+    if (!w || !h) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    // Drawn in screen pixels so the bars stay sharp at any zoom: a line is a 2-pixel bar and a
+    // 1-pixel gap, a character one pixel wide, each pixel scaled up to whole screen pixels.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    this.colors.clear();
+    const px = Math.max(1, Math.round(dpr));
+    const bar = 2 * px;
+    const lh = bar + px;
+    this.lineH = lh / dpr;
+    const textX = Math.round(TEXT_X * dpr);
+
+    const fit = Math.floor(H / lh);
+    const scr = this.screen();
+    const win = mapWindow({ lines: doc.lines, fit, ...scr });
+    this.start = win.start;
+    const firstLine = win.start + 1;
+    const lastLine = Math.min(doc.lines, win.start + fit);
+    const maxChars = Math.floor((W - textX) / px);
+    const plain = getComputedStyle(view.contentDOM).color;
+    const highlighter = state.facet(minimapHighlighter);
+    const tree = syntaxTree(state);
+    const tabSize = state.tabSize;
+
+    ctx.globalAlpha = 0.75;
+    for (let n = firstLine; n <= lastLine; n++) {
+      const line = doc.line(n);
+      const y = (n - firstLine) * lh;
+      // Columns of each character, with tabs as wide as the editor draws them.
+      const text = line.text.length > 400 ? line.text.slice(0, 400) : line.text;
+      const cols: number[] = [];
+      let col = 0;
+      for (let i = 0; i < text.length; i++) {
+        cols.push(col);
+        col += text[i] === "\t" ? tabSize - (col % tabSize) : 1;
+      }
+      const styles: (string | null)[] = new Array(text.length).fill(null);
+      if (highlighter && text.length) {
+        highlightTree(
+          tree,
+          highlighter,
+          (from, to, cls) => {
+            for (let p = Math.max(from, line.from); p < Math.min(to, line.from + text.length); p++) styles[p - line.from] = cls;
+          },
+          line.from,
+          line.from + text.length,
+        );
+      }
+      // Runs of characters in one color, spaces left out.
+      let i = 0;
+      while (i < text.length) {
+        if (text[i] === " " || text[i] === "\t") {
+          i++;
+          continue;
+        }
+        const cls = styles[i];
+        let j = i + 1;
+        while (j < text.length && styles[j] === cls && text[j] !== " " && text[j] !== "\t") j++;
+        const x0 = cols[i];
+        if (x0 >= maxChars) break;
+        const x1 = Math.min(maxChars, cols[j - 1] + 1);
+        ctx.fillStyle = cls ? this.color(cls, plain) : plain;
+        ctx.fillRect(textX + x0 * px, y, (x1 - x0) * px, bar);
+        i = j;
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    const yOf = (pos: number) => (doc.lineAt(pos).number - firstLine) * lh;
+    const onMap = (y: number) => y >= -lh && y < H;
+
+    // Search hits: a bar across the whole width, as in VS Code.
+    const query = getSearchQuery(state);
+    if (searchPanelOpen(state) && query.valid) {
+      ctx.fillStyle = "rgba(242, 160, 40, 0.8)";
+      const cursor = query.getCursor(state);
+      let lastY = -1;
+      for (let k = 0; k < MAX_HITS; k++) {
+        const next = cursor.next();
+        if (next.done) break;
+        const y = yOf(next.value.from);
+        if (y === lastY || !onMap(y)) continue;
+        lastY = y;
+        ctx.fillRect(0, y, W, bar);
+      }
+    }
+
+    // Change marks on the left edge.
+    for (const m of changedLines(state)) {
+      const y = yOf(m.from);
+      if (!onMap(y)) continue;
+      ctx.fillStyle = m.kind === "added" ? "#3fa66a" : m.kind === "changed" ? "#4a8fd6" : "#d65a5a";
+      ctx.fillRect(0, m.kind === "removed" ? y - px : y, 3 * px, m.kind === "removed" ? bar : lh);
+    }
+
+    // The part on screen.
+    const sy = win.sliderTop * lh;
+    const sh = win.sliderLines * lh;
+    ctx.fillStyle = getComputedStyle(this.dom).getPropertyValue("--minimap-slider").trim() || "rgba(128,128,128,0.16)";
+    ctx.fillRect(0, sy, W, sh);
+  }
+
+  /** Click or drag: the line under the pointer comes to the middle of the screen. */
+  press(e: MouseEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const go = (ev: MouseEvent) => {
+      const rect = this.dom.getBoundingClientRect();
+      const doc = this.view.state.doc;
+      const n = Math.min(doc.lines, Math.max(1, this.start + Math.floor((ev.clientY - rect.top) / this.lineH) + 1));
+      this.view.dispatch({ effects: EditorView.scrollIntoView(doc.line(n).from, { y: "center" }) });
+    };
+    go(e);
+    const move = (ev: MouseEvent) => go(ev);
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.frame);
+    clearTimeout(this.timer);
+    this.resize?.disconnect();
+    this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
+    this.dom.remove();
+  }
+}
+
+const minimapLook = EditorView.theme({
+  "&.cm-has-minimap .cm-scroller": { marginRight: `${MINIMAP_WIDTH}px` },
+  ".cm-minimap": {
+    position: "absolute",
+    top: "0",
+    right: "0",
+    bottom: "0",
+    width: `${MINIMAP_WIDTH}px`,
+    cursor: "default",
+    "--minimap-slider": "color-mix(in srgb, var(--text-1) 9%, transparent)",
+  },
+  ".cm-minimap canvas": { display: "block" },
+});
+
+/** The minimap, for code files; `on` comes from Settings. */
+export const minimapExt = (on: boolean): Extension =>
+  on ? [ViewPlugin.fromClass(Minimap), EditorView.editorAttributes.of({ class: "cm-has-minimap" }), minimapLook] : [];

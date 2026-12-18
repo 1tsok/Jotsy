@@ -183,6 +183,10 @@ input:focus-visible {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+/* Where the two scrollbars meet: white by default. */
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
 
 /* Full-size image view opened by clicking an image in a note. */
 .jotsy-image-viewer {
