@@ -27,7 +27,7 @@ import { loadAttachments } from "./attachments";
 import { setLanguagePicker } from "./codelang";
 import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
-import { isNewer, type Release } from "./updates";
+import { isUpdateMode, type UpdateHandle, type UpdateMode } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
 import { encodingLabel, REOPEN_CHOICES, sameEncoding, type FileFormat } from "./fileformat";
 import { rulesFor, type EditorRules } from "./editorconfig";
@@ -159,6 +159,11 @@ const LINE_NUMBERS_KEY = "jotsy.lineNumbers";
 const WRAP_KEY = "jotsy.wrapCode";
 const GUIDES_KEY = "jotsy.indentGuides";
 const MINIMAP_KEY = "jotsy.minimap";
+const UPDATE_MODE_KEY = "jotsy.updates";
+/** The version "Skip this version" was used on: no notice for it until a newer one comes. */
+const SKIP_UPDATE_KEY = "jotsy.skipUpdate";
+/** How often a running Jotsy looks for a new version, after the check at start. */
+const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
 
 /** A saved On/Off setting, handed to the editor before any file opens. */
 function loadFlag(key: string, fallback: boolean, apply: (on: boolean) => void): boolean {
@@ -284,8 +289,16 @@ class AppStore {
   theme = $state<Theme>((localStorage.getItem("jotsy.theme") as Theme) || "system");
   /** The accent color as #rrggbb. */
   accent = $state(localStorage.getItem(ACCENT_KEY) ?? DEFAULT_ACCENT);
-  /** A release newer than the running version; null when there is none or the check failed. */
-  update = $state<Release | null>(null);
+  /** A newer, signed version the updater found; null when there is none or the check failed. */
+  update = $state<{ version: string; notes: string } | null>(null);
+  /** Where the update is: found, being downloaded, downloaded and ready, or being installed. */
+  updateStep = $state<"found" | "downloading" | "ready" | "installing">("found");
+  /** The download's progress, 0 to 1; -1 when the size isn't known. */
+  updateProgress = $state(0);
+  updateMode = $state<UpdateMode>(
+    isUpdateMode(localStorage.getItem(UPDATE_MODE_KEY)) ? (localStorage.getItem(UPDATE_MODE_KEY) as UpdateMode) : "ask",
+  );
+  private updateHandle: UpdateHandle | null = null;
 
   // Not reactive: editor documents and pending saves live outside Svelte.
   private docs = new Map<string, Doc>();
@@ -342,7 +355,6 @@ class AppStore {
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("focus", () => this.reloadFromDisk());
     setInterval(() => void this.pollFollowed(), FOLLOW_POLL_MS);
-    void this.checkForUpdate();
     // Image links need the attachments folder before the first note renders.
     await loadAttachments().catch((e) => this.fail(e));
     await this.refreshTree();
@@ -360,6 +372,9 @@ class AppStore {
     await this.openLaunched();
     void api.keepOutside([...this.tabs, ...this.splitTabs].filter(isExternal)).catch(() => {});
     this.keepsSession = true;
+    // Only the main window looks for updates: at start, then every few hours.
+    void this.checkForUpdate();
+    setInterval(() => void this.checkForUpdate(), UPDATE_CHECK_MS);
     // Any change to what's open is written a moment later.
     $effect.root(() => {
       $effect(() => {
@@ -369,14 +384,109 @@ class AppStore {
     });
   }
 
+  // ---------- Updates ----------
+  // Nothing is installed without the user: "ask" waits for a click on the notice, "auto" (chosen
+  // in Settings) downloads in the background and installs when Jotsy closes, "off" checks only
+  // from Settings. The updater installs only files signed with Jotsy's key.
+
   /**
-   * Looks for a newer release: once per start, and from Settings. False when GitHub gave no
-   * answer (offline, rate limit); what was known before stays then.
+   * Looks for a newer version: at start, every few hours, and from Settings (`manual`), which
+   * also shows a skipped version again. False when there was no answer (offline); what was
+   * known before stays then.
    */
-  async checkForUpdate(): Promise<boolean> {
-    const latest = await api.latestRelease().catch(() => null);
-    if (!latest) return false;
-    this.update = isNewer(latest.version, __APP_VERSION__) ? latest : null;
+  async checkForUpdate(manual = false): Promise<boolean> {
+    if (!manual && this.updateMode === "off") return true;
+    // A download or install under way stays as it is.
+    if (this.updateStep === "downloading" || this.updateStep === "installing") return true;
+    let found: UpdateHandle | null;
+    try {
+      found = await api.checkUpdate();
+    } catch {
+      return false;
+    }
+    if (!found) {
+      this.update = null;
+      this.updateHandle = null;
+      return true;
+    }
+    if (manual) localStorage.removeItem(SKIP_UPDATE_KEY);
+    else if (localStorage.getItem(SKIP_UPDATE_KEY) === found.version) return true;
+    // Already known, and maybe downloaded: keep that.
+    if (this.update?.version === found.version && this.updateHandle) return true;
+    this.updateHandle = found;
+    this.update = { version: found.version, notes: found.notes };
+    this.updateStep = "found";
+    if (this.updateMode === "auto") void this.downloadUpdate();
+    return true;
+  }
+
+  /** Downloads the update and checks its signature. False when that failed. */
+  private async downloadUpdate(): Promise<boolean> {
+    const handle = this.updateHandle;
+    if (!handle) return false;
+    if (this.updateStep === "ready") return true;
+    this.updateStep = "downloading";
+    this.updateProgress = 0;
+    try {
+      await handle.download((done, total) => (this.updateProgress = total ? Math.min(1, done / total) : -1));
+      if (this.updateHandle !== handle) return false;
+      this.updateStep = "ready";
+      return true;
+    } catch {
+      if (this.updateHandle === handle) this.updateStep = "found";
+      return false;
+    }
+  }
+
+  /** The notice's click: download if needed, save everything as on close, install and restart. */
+  async updateNow() {
+    const handle = this.updateHandle;
+    if (!handle || this.updateStep === "downloading" || this.updateStep === "installing") return;
+    if (!(await this.downloadUpdate())) {
+      this.fail("Couldn't download the update. Try again later.");
+      return;
+    }
+    if (!(await this.readyToClose())) return;
+    this.updateStep = "installing";
+    try {
+      await handle.install(true);
+    } catch (e) {
+      this.updateStep = "ready";
+      this.fail(e);
+    }
+  }
+
+  /** No notice for this version; the next one shows again, and so does Check for updates. */
+  skipUpdate() {
+    if (!this.update) return;
+    localStorage.setItem(SKIP_UPDATE_KEY, this.update.version);
+    this.update = null;
+    this.updateHandle = null;
+    this.updateStep = "found";
+  }
+
+  setUpdateMode(mode: UpdateMode) {
+    this.updateMode = mode;
+    localStorage.setItem(UPDATE_MODE_KEY, mode);
+    if (mode === "off" && this.updateStep === "found") {
+      this.update = null;
+      this.updateHandle = null;
+    }
+    if (mode === "auto" && this.update && this.updateStep === "found") void this.downloadUpdate();
+  }
+
+  /**
+   * The main window's close: everything saved as always, then, with updates set to install
+   * automatically, the downloaded update installs while Jotsy is closed.
+   */
+  async readyToQuit(): Promise<boolean> {
+    if (!(await this.readyToClose())) return false;
+    const handle = this.updateHandle;
+    if (this.keepsSession && this.updateMode === "auto" && this.updateStep === "ready" && handle) {
+      this.updateStep = "installing";
+      // Windows runs the installer and ends Jotsy here; it doesn't start again.
+      await handle.install(false).catch(() => (this.updateStep = "ready"));
+    }
     return true;
   }
 

@@ -8,6 +8,10 @@
   import { fileIcon } from "$lib/fileicons";
   import { api, baseName, displayName } from "$lib/api";
   import { emptyAreaMenu } from "$lib/menus";
+  import type { MenuEntry } from "$lib/menu";
+  import { releaseUrl } from "$lib/updates";
+  import { settingsOnGeneral } from "./Settings.svelte";
+  import { RefreshCw, ScrollText, EyeOff, Settings2 } from "@lucide/svelte";
   import TreeNode from "./TreeNode.svelte";
   import Logo from "./Logo.svelte";
 
@@ -23,6 +27,54 @@
   let resultsEl = $state<HTMLDivElement | null>(null);
 
   let timer: ReturnType<typeof setTimeout>;
+  // ---------- Update notice ----------
+
+  function updateLabel(version: string): string {
+    switch (app.updateStep) {
+      case "downloading":
+        return app.updateProgress < 0 ? "Downloading…" : `Downloading ${Math.round(app.updateProgress * 100)}%`;
+      case "ready":
+        return "Restart to update";
+      case "installing":
+        return "Updating…";
+      default:
+        return `Update to ${version}`;
+    }
+  }
+
+  function updateTitle(version: string): string {
+    if (app.updateStep === "ready")
+      return app.updateMode === "auto"
+        ? `Jotsy ${version} is ready. Click to restart now; otherwise it installs when Jotsy closes`
+        : `Jotsy ${version} is ready. Click to restart and update`;
+    if (app.updateStep === "found") return `Jotsy ${version} is available. Click to download it and restart`;
+    return `Jotsy ${version}`;
+  }
+
+  function onUpdateMenu(e: MouseEvent) {
+    e.preventDefault();
+    const u = app.update;
+    if (!u) return;
+    const busy = app.updateStep === "downloading" || app.updateStep === "installing";
+    const items: MenuEntry[] = [
+      ...(busy
+        ? []
+        : [{ label: app.updateStep === "ready" ? "Restart to update" : "Update now", icon: RefreshCw, action: () => void app.updateNow() }]),
+      { label: "What's new", icon: ScrollText, action: () => void api.openUrl(releaseUrl(u.version)).catch((err) => app.fail(err)) },
+      ...(busy ? [] : [{ label: "Skip this version", icon: EyeOff, action: () => app.skipUpdate() }]),
+      "sep",
+      {
+        label: "Update settings…",
+        icon: Settings2,
+        action: () => {
+          settingsOnGeneral();
+          app.settingsOpen = true;
+        },
+      },
+    ];
+    app.ctx = { x: e.clientX, y: e.clientY, items, above: true };
+  }
+
   function onSearchInput(e: Event) {
     const q = (e.currentTarget as HTMLInputElement).value;
     clearTimeout(timer);
@@ -209,15 +261,16 @@
     <Logo height={18} />
     <span class="app-name">Jotsy</span>
     {#if app.update}
-      {@const { version, url } = app.update}
+      {@const { version } = app.update}
       <button
         class="version update"
-        role="link"
-        title="Jotsy {version} is available"
-        aria-label="Jotsy {__APP_VERSION__}, {version} is available"
-        onclick={() => void api.openUrl(url).catch((e) => app.fail(e))}
+        class:busy={app.updateStep === "downloading" || app.updateStep === "installing"}
+        title={updateTitle(version)}
+        aria-label="Jotsy {__APP_VERSION__}. {updateTitle(version)}"
+        onclick={() => void app.updateNow()}
+        oncontextmenu={onUpdateMenu}
       >
-        <span class="update-dot"></span><span class="update-text">{__APP_VERSION__}</span>
+        <span class="update-dot"></span><span class="update-text">{updateLabel(version)}</span>
       </button>
     {:else}
       <span class="version" title="Jotsy version">{__APP_VERSION__}</span>
@@ -367,6 +420,17 @@
     gap: 6px;
     color: var(--text-2);
     cursor: pointer;
+  }
+  .version.update.busy {
+    cursor: default;
+  }
+  .version.update.busy .update-dot {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
   }
   .version.update:hover {
     color: var(--text-1);

@@ -2,6 +2,10 @@
   type Section = "general" | "editor" | "appearance" | "hotkeys";
   /** The section shown last, so reopening Settings returns to it. */
   let lastSection: Section = "general";
+  /** Makes Settings open on General next time, where the update options are. */
+  export function settingsOnGeneral() {
+    lastSection = "general";
+  }
 </script>
 
 <script lang="ts">
@@ -10,6 +14,7 @@
   import type { Component } from "svelte";
   import { app, type Theme } from "$lib/app.svelte";
   import { api } from "$lib/api";
+  import type { UpdateMode } from "$lib/updates";
   import { ACCENTS } from "$lib/accents";
   import { INDENT_SIZES, type FinalNewline, type Whitespace } from "$lib/codefile";
   import { hotkeys } from "$lib/hotkeys.svelte";
@@ -40,6 +45,17 @@
     { value: "one", label: "Exactly one" },
   ];
 
+  const updateModes: { value: UpdateMode; label: string }[] = [
+    { value: "ask", label: "Ask first" },
+    { value: "auto", label: "Automatically" },
+    { value: "off", label: "Off" },
+  ];
+  const updateHints: Record<UpdateMode, string> = {
+    ask: "Jotsy looks for new versions and shows one in the sidebar's corner. Nothing is downloaded until you click it.",
+    auto: "New versions download in the background and install when you close Jotsy.",
+    off: "Jotsy doesn't look for new versions; Check for updates above still does.",
+  };
+
   const themes: { value: Theme; label: string }[] = [
     { value: "system", label: "System" },
     { value: "light", label: "Light" },
@@ -59,7 +75,9 @@
       : check === "failed"
         ? "Couldn't check for updates. Try again later."
         : app.update
-          ? `Version ${app.update.version} is available.`
+          ? app.updateStep === "ready"
+            ? `Version ${app.update.version} is downloaded.`
+            : `Version ${app.update.version} is available.`
           : check === "ok"
             ? "You're up to date."
             : "",
@@ -68,7 +86,7 @@
   async function checkForUpdates() {
     if (check === "checking") return;
     check = "checking";
-    check = (await app.checkForUpdate()) ? "ok" : "failed";
+    check = (await app.checkForUpdate(true)) ? "ok" : "failed";
   }
 </script>
 
@@ -89,11 +107,25 @@
             {#if updateNote}<span class="hint" role="status">{updateNote}</span>{/if}
           </div>
           {#if app.update}
-            {@const { url } = app.update}
-            <button class="btn" onclick={() => void api.openUrl(url).catch((e) => app.fail(e))}>Get the update</button>
+            <button class="btn" disabled={app.updateStep === "downloading" || app.updateStep === "installing"} onclick={() => void app.updateNow()}>
+              {app.updateStep === "ready" ? "Restart to update" : "Update now"}
+            </button>
           {:else}
             <button class="btn" onclick={checkForUpdates}>Check for updates</button>
           {/if}
+        </div>
+        <div class="field">
+          <div class="text">
+            <span>Updates</span>
+            <span class="hint">{updateHints[app.updateMode]} Only versions signed by Jotsy's author install.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Updates">
+            {#each updateModes as m}
+              <button role="radio" aria-checked={app.updateMode === m.value} class:on={app.updateMode === m.value} onclick={() => app.setUpdateMode(m.value)}>
+                {m.label}
+              </button>
+            {/each}
+          </div>
         </div>
         <div class="field">
           <div class="text">

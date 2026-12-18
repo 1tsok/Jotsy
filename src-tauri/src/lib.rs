@@ -36,6 +36,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(on_second_start))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Installs only files signed with the key whose public half is in tauri.conf.json.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(filedrop::init())
         .manage(vault::VaultState::new())
         .setup(|app| {

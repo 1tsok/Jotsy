@@ -2,7 +2,7 @@
 // Mirrors the Rust commands closely enough to exercise the whole interface.
 
 import type { DropResult, Entry, SearchHit } from "./api";
-import type { Release } from "./updates";
+import type { UpdateHandle } from "./updates";
 import type { FileFormat } from "./fileformat";
 
 const files = new Map<string, string>([
@@ -82,7 +82,7 @@ export const mockApi = {
     for (let i = 0; i < (text ?? "").length; i++) h = (h * 31 + text!.charCodeAt(i)) | 0;
     return text === undefined ? "" : `${text.length}:${h}`;
   },
-  latestRelease: async () => null as Release | null,
+  checkUpdate: async () => null as UpdateHandle | null,
   unusedAttachments: async () => {
     const text = [...files.values()].join("\n");
     return [...images.keys()].filter((n) => !text.includes(n));

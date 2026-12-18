@@ -40,7 +40,7 @@
     app.init();
     // Save pending edits before any window close (button, Quit, Alt+F4, taskbar), and ask
     // before losing edits that couldn't be saved.
-    const unClose = appWindow.onCloseRequested(() => app.readyToClose());
+    const unClose = appWindow.onCloseRequested(() => app.readyToQuit());
     // Browser preview only: there is no close request there.
     const onUnload = () => {
       app.saveSession();
