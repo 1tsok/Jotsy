@@ -10,12 +10,13 @@
 
 <script lang="ts">
   // Contents of the Settings dialog: sections on the left, their options on the right.
-  import { Settings2, TextCursorInput, Palette, Keyboard, Check } from "@lucide/svelte";
+  import { Settings2, TextCursorInput, Palette, Keyboard, Check, Minus, Plus } from "@lucide/svelte";
   import type { Component } from "svelte";
   import { app, type Theme } from "$lib/app.svelte";
   import { api } from "$lib/api";
   import type { UpdateMode } from "$lib/updates";
   import { ACCENTS } from "$lib/accents";
+  import { CODE_FONTS, MAX_SIZE, MIN_SIZE, NOTE_FONTS, SPACINGS, stepSize } from "$lib/typography";
   import { INDENT_SIZES, type FinalNewline, type Whitespace } from "$lib/codefile";
   import { hotkeys } from "$lib/hotkeys.svelte";
   import HotkeySettings from "./HotkeySettings.svelte";
@@ -62,6 +63,8 @@
     { value: "dark", label: "Dark" },
   ];
 
+  const zoomKeys = $derived([hotkeys.key("zoomIn"), hotkeys.key("zoomOut"), "Ctrl+wheel"].filter(Boolean).join(", "));
+
   let vaultRoot = $state("");
   api.vaultInfo().then(
     (v) => (vaultRoot = v.root),
@@ -89,6 +92,25 @@
     check = (await app.checkForUpdate(true)) ? "ok" : "failed";
   }
 </script>
+
+{#snippet sizeField(label: string, hint: string, which: "noteSize" | "codeSize")}
+  {@const px = app.typography[which]}
+  <div class="field">
+    <div class="text">
+      <span>{label}</span>
+      <span class="hint">{hint}</span>
+    </div>
+    <div class="seg" role="group" aria-label={label}>
+      <button class="step" aria-label="Smaller" disabled={px <= MIN_SIZE} onclick={() => app.setTypography({ [which]: stepSize(px, -1) })}>
+        <Minus size={14} />
+      </button>
+      <span class="size" aria-live="polite">{px} px</span>
+      <button class="step" aria-label="Larger" disabled={px >= MAX_SIZE} onclick={() => app.setTypography({ [which]: stepSize(px, 1) })}>
+        <Plus size={14} />
+      </button>
+    </div>
+  </div>
+{/snippet}
 
 <div class="columns">
   <nav aria-label="Settings sections">
@@ -326,6 +348,41 @@
             {/each}
           </div>
         </div>
+        <div class="field">
+          <span class="text">Note font</span>
+          <div class="seg" role="radiogroup" aria-label="Note font">
+            {#each NOTE_FONTS as o}
+              <button role="radio" aria-checked={app.typography.noteFont === o.value} class:on={app.typography.noteFont === o.value} style:font-family={o.family} onclick={() => app.setTypography({ noteFont: o.value })}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        {@render sizeField("Note size", `In a note: ${zoomKeys}.`, "noteSize")}
+        <div class="field">
+          <div class="text">
+            <span>Code font</span>
+            <span class="hint">In notes too.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Code font">
+            {#each CODE_FONTS as o}
+              <button role="radio" aria-checked={app.typography.codeFont === o.value} class:on={app.typography.codeFont === o.value} style:font-family={o.family} onclick={() => app.setTypography({ codeFont: o.value })}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        {@render sizeField("Code size", `In a code file: ${zoomKeys}.`, "codeSize")}
+        <div class="field">
+          <span class="text">Line spacing</span>
+          <div class="seg" role="radiogroup" aria-label="Line spacing">
+            {#each SPACINGS as o}
+              <button role="radio" aria-checked={app.typography.spacing === o.value} class:on={app.typography.spacing === o.value} onclick={() => app.setTypography({ spacing: o.value })}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
       {:else}
         <HotkeySettings />
       {/if}
@@ -428,6 +485,25 @@
     background: var(--bg-editor);
     color: var(--text-1);
     box-shadow: 0 0 0 1px var(--border);
+  }
+  .seg .step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    padding: 0;
+  }
+  .seg .step:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .seg .step:disabled {
+    opacity: 0.4;
+  }
+  .size {
+    min-width: 56px;
+    line-height: 28px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
   }
   .swatches {
     display: flex;

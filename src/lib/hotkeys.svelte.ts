@@ -29,6 +29,9 @@ const defs = {
   focusTree: { label: "Go to the files tree", key: "Ctrl+Shift+E" },
   toggleSidebar: { label: "Show or hide the sidebar", key: "Ctrl+\\" },
   settings: { label: "Settings", key: "Ctrl+," },
+  zoomIn: { label: "Larger text", key: "Ctrl+=" },
+  zoomOut: { label: "Smaller text", key: "Ctrl+-" },
+  zoomReset: { label: "Text at its default size", key: "Ctrl+0" },
   whitespace: { label: "Show all whitespace in code, or go back", key: "Ctrl+Shift+8" },
   trimWhitespace: { label: "Trim trailing whitespace in code", key: "" },
   lineNumbers: { label: "Show or hide line numbers in code", key: "Alt+L" },
@@ -78,6 +81,8 @@ const CODES: Record<string, string> = {
   IntlBackslash: "\\",
   Minus: "-",
   Equal: "=",
+  NumpadSubtract: "-",
+  NumpadAdd: "=",
   Backquote: "`",
   Tab: "Tab",
 };

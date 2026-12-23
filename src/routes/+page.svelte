@@ -13,6 +13,7 @@
   import { isExternal } from "$lib/api";
   import { watchFileDrops } from "$lib/filedrop";
   import { appWindow } from "$lib/window";
+  import { chordPending } from "$lib/vscodekeys";
   import { comboOf, hotkeys, type CommandId } from "$lib/hotkeys.svelte";
 
   /** Below this width a drag snaps the sidebar closed. */
@@ -52,6 +53,20 @@
       if (!(e.target as HTMLElement).closest("input, textarea")) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);
+    // Ctrl+wheel over an editor changes its text size. A touchpad pinch comes as many small steps.
+    let wheel = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const editor = e.target instanceof Element && e.target.closest(".cm-editor");
+      if (!editor || app.modal || app.settingsOpen || app.aboutOpen || app.ctx) return;
+      if (wheel * e.deltaY < 0) wheel = 0;
+      wheel += e.deltaY;
+      if (Math.abs(wheel) < 50) return;
+      app.zoom(wheel < 0 ? 1 : -1, editor);
+      wheel = 0;
+    };
+    window.addEventListener("wheel", onWheel, { passive: false, capture: true });
     const unDrop = watchFileDrops({
       canDrop: () => !app.modal,
       dirAt: (el) => app.fileDropDir(el),
@@ -61,6 +76,7 @@
     });
     return () => {
       unDrop();
+      window.removeEventListener("wheel", onWheel, { capture: true });
       window.removeEventListener("beforeunload", onUnload);
       void unClose.then((un) => un());
       window.removeEventListener("contextmenu", noMenu);
@@ -87,6 +103,9 @@
     focusTree: () => app.focusTree(),
     toggleSidebar: () => (app.sidebarOpen = !app.sidebarOpen),
     settings: () => (app.settingsOpen = true),
+    zoomIn: () => app.zoom(1),
+    zoomOut: () => app.zoom(-1),
+    zoomReset: () => app.zoom(0),
     whitespace: () => app.toggleWhitespace(),
     trimWhitespace: () => app.trimWhitespace(),
     lineNumbers: () => app.toggleLineNumbers(),
@@ -123,6 +142,8 @@
     const from = e.target instanceof HTMLElement ? e.target : document.body;
     // Keys typed while renaming belong to the name field.
     if (from.closest(".row[data-path] input, .tab input")) return;
+    // The second key of Ctrl+K Ctrl+0 is the editor's.
+    if (chordPending()) return;
     const combo = comboOf(e);
     const id = hotkeys.command(combo);
     if (id === "rename") {

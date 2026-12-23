@@ -233,7 +233,7 @@
     outline: none;
     color: var(--text-1);
     font: inherit;
-    font-size: var(--fs-text);
+    font-size: 15px;
   }
   input::placeholder {
     color: var(--text-3);

@@ -23,12 +23,15 @@
 
   /* Type */
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* The editor's (and --font-mono): Settings can change them (typography.ts). */
   --font-text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --font-mono: Consolas, monospace;
   --fs-ui: 13px;
   --fs-small: 12px;
   --fs-text: 15px;
+  --fs-code: 13.5px;
   --lh-text: 1.7;
+  --lh-code: 1.5;
 
   --dur: 120ms;
 }
@@ -37,6 +40,8 @@
 :root,
 [data-theme="light"] {
   --bg-editor: #faf9f5;
+  --bg-code: #f3f1ea;           /* files in a code language */
+  --bg-codeblock: rgba(20, 20, 19, 0.06); /* code in notes; see-through, the selection is drawn under it */
   --bg-side: #f0eee6;
   --bg-popover: #ffffff;
   --text-1: #141413;
@@ -82,6 +87,8 @@
 /* Dark — warm charcoal */
 [data-theme="dark"] {
   --bg-editor: #262624;
+  --bg-code: #1b1b19;
+  --bg-codeblock: rgba(0, 0, 0, 0.3);
   --bg-side: #1f1e1d;
   --bg-popover: #30302e;
   --text-1: #f5f4ef;
