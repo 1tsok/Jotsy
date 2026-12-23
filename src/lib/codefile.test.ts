@@ -14,6 +14,8 @@ import {
   indentIn,
   isCode,
   refreshIndent,
+  refreshMinimap,
+  refreshNumbers,
   refreshWhitespace,
   reindent,
   trimTrailing,
@@ -326,6 +328,32 @@ describe("a code file", () => {
     expect(app.active).toBe("test.md");
     expect(isCode(view.state)).toBe(false);
   });
+});
+
+it("gives code a darker background, but not plain text or notes", () => {
+  const background = (path: string) => {
+    open(path, "x\n");
+    const color = getComputedStyle(view.dom).backgroundColor;
+    view.destroy();
+    return color;
+  };
+  document.documentElement.style.setProperty("--bg-code", "rgb(1, 1, 1)");
+  document.documentElement.style.setProperty("--bg-editor", "rgb(2, 2, 2)");
+  const [py, json, txt, log, md] = ["a.py", "a.json", "p.txt", "a.log", "a.md"].map(background);
+  expect(json).toBe(py);
+  expect([txt, log]).toEqual([md, md]);
+  expect(py).not.toBe(md);
+});
+
+it("shows line numbers, folding and the minimap for code, not for plain text", () => {
+  const parts = () => [".cm-lineNumbers", ".cm-foldGutter", ".cm-minimap"].map((s) => !!view.dom.querySelector(s));
+  open("a.py", "x\n");
+  expect(parts()).toEqual([true, true, true]);
+  view.destroy();
+  open("p.txt", "x\n");
+  expect(parts()).toEqual([false, false, false]);
+  // Changing the settings with the file open doesn't bring them back.
+  expect([refreshNumbers(view.state), refreshMinimap(view.state)]).toEqual([null, null]);
 });
 
 it("shows a .txt file as written, not as Markdown", () => {

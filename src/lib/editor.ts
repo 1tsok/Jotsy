@@ -534,6 +534,7 @@ const highlight = HighlightStyle.define([
   {
     tag: t.monospace,
     fontFamily: "var(--font-mono)",
+    fontVariantLigatures: "none",
     fontSize: "0.9em",
     fontWeight: "600",
     backgroundColor: "var(--chip)",
@@ -768,8 +769,9 @@ const look = EditorView.theme({
 
   // Code blocks
   ".cm-line.cm-codeblock": {
-    backgroundColor: "var(--chip)",
+    backgroundColor: "var(--bg-codeblock)",
     fontFamily: "var(--font-mono)",
+    fontVariantLigatures: "none",
     fontSize: "0.9em",
     padding: "0 var(--gap-4)",
   },
@@ -844,6 +846,7 @@ const look = EditorView.theme({
   ".cm-table-block .cm-table th, .cm-table-block .cm-table td": { caretColor: "transparent" },
   ".cm-table-code": {
     fontFamily: "var(--font-mono)",
+    fontVariantLigatures: "none",
     fontSize: "0.9em",
     padding: "1px 4px",
     borderRadius: "4px",

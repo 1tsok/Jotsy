@@ -29,6 +29,15 @@ import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
 import { isUpdateMode, type UpdateHandle, type UpdateMode } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
+import {
+  applyTypography,
+  DEFAULT_TYPOGRAPHY,
+  loadTypography,
+  onTypographyChanged,
+  saveTypography,
+  stepSize,
+  type Typography,
+} from "./typography";
 import { encodingLabel, REOPEN_CHOICES, sameEncoding, type FileFormat } from "./fileformat";
 import { rulesFor, type EditorRules } from "./editorconfig";
 import {
@@ -289,6 +298,8 @@ class AppStore {
   theme = $state<Theme>((localStorage.getItem("jotsy.theme") as Theme) || "system");
   /** The accent color as #rrggbb. */
   accent = $state(localStorage.getItem(ACCENT_KEY) ?? DEFAULT_ACCENT);
+  /** Editor fonts, sizes and line spacing (Settings → Appearance). */
+  typography = $state<Typography>(loadTypography());
   /** A newer, signed version the updater found; null when there is none or the check failed. */
   update = $state<{ version: string; notes: string } | null>(null);
   /** Where the update is: found, being downloaded, downloaded and ready, or being installed. */
@@ -350,6 +361,14 @@ class AppStore {
 
   async init() {
     this.applyTheme();
+    applyTypography(this.typography);
+    onTypographyChanged((t) => {
+      this.typography = t;
+      applyTypography(t);
+      this.remeasure();
+    });
+    // Italics, Cyrillic etc. are separate files, each loaded when first shown.
+    document.fonts?.addEventListener("loadingdone", () => this.remeasure());
     setLanguagePicker((options) => this.pick({ title: "Code language", placeholder: "Search languages", options }));
     setCalloutMenu((x, y, current, pick) => (this.ctx = { x, y, items: calloutTypeMenu(current, pick) }));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
@@ -2669,6 +2688,34 @@ class AppStore {
     this.accent = color;
     localStorage.setItem(ACCENT_KEY, color);
     document.documentElement.style.setProperty("--accent", color);
+  }
+
+  // ---------- Fonts ----------
+
+  setTypography(change: Partial<Typography>) {
+    this.typography = { ...this.typography, ...change };
+    saveTypography(this.typography);
+    applyTypography(this.typography);
+    this.remeasure();
+  }
+
+  /** CodeMirror doesn't notice a new font: setting the selection again redraws the cursor in its place. */
+  private remeasure() {
+    for (const v of [this.view, this.splitView])
+      v?.dispatch({ selection: v.state.selection, annotations: Transaction.addToHistory.of(false) });
+  }
+
+  /**
+   * Text one step larger (1) or smaller (-1), or at its default size (0): code's in a code file,
+   * notes' in a note. Goes by the pane `at` is in, or else the focused one.
+   */
+  zoom(step: 1 | -1 | 0, at?: Node) {
+    const split = at ? this.splitView?.dom.contains(at) : this.splitView?.hasFocus;
+    const path = split ? this.splitPath : this.active;
+    if (!path) return;
+    const which = isCodePath(path) ? "codeSize" : "noteSize";
+    const size = step ? stepSize(this.typography[which], step) : DEFAULT_TYPOGRAPHY[which];
+    if (size !== this.typography[which]) this.setTypography({ [which]: size });
   }
 
   // ---------- Errors ----------

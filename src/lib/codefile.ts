@@ -47,6 +47,11 @@ const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(tr
 /** Whether the editor shows a code file rather than a note. */
 export const isCode = (state: EditorState) => state.facet(codeFacet);
 
+const languageFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
+
+/** A file in a language Jotsy knows; .txt, .log etc. are plain text, without line numbers and the minimap. */
+const hasLanguage = (state: EditorState) => state.facet(languageFacet);
+
 // ---------- Indentation ----------
 
 /** How a code file indents: with tab characters or with spaces, and how wide one level is. */
@@ -396,7 +401,7 @@ export function setMinimap(on: boolean) {
   showMinimap = on;
 }
 export const refreshMinimap = (state: EditorState): StateEffect<unknown> | null =>
-  isCode(state) ? minimapConf.reconfigure(minimapExt(showMinimap)) : null;
+  hasLanguage(state) ? minimapConf.reconfigure(minimapExt(showMinimap)) : null;
 
 /** Sets whether code files show indent guides; see `refreshGuides` for files already open. */
 export function setIndentGuides(on: boolean) {
@@ -410,7 +415,7 @@ export function setLineNumbers(on: boolean) {
   showNumbers = on;
 }
 export const refreshNumbers = (state: EditorState): StateEffect<unknown> | null =>
-  isCode(state) ? numbersConf.reconfigure(numbersExt(showNumbers)) : null;
+  hasLanguage(state) ? numbersConf.reconfigure(numbersExt(showNumbers)) : null;
 
 /** Sets whether long lines in code files wrap; see `refreshWrap` for files already open. */
 export function setWrapCode(on: boolean) {
@@ -608,14 +613,23 @@ export function formatJson(view: EditorView, minify = false): string | null {
   return null;
 }
 
+/** The darker background of code. Plain text (.txt, .log…) keeps a note's. */
+const codeBackground = EditorView.theme({
+  "&.cm-editor": { backgroundColor: "var(--bg-code)" },
+  ".cm-gutters.cm-gutters": { backgroundColor: "var(--bg-code)" },
+});
+
+/** Without line numbers, plain text keeps clear of the window's edge as a note does. */
+const plainLook = EditorView.theme({ ".cm-line.cm-line.cm-line": { paddingLeft: "calc(var(--gap-6) - 4px)" } });
+
 const codeLook = EditorView.theme({
-  ".cm-scroller": { fontFamily: "var(--font-mono)" },
+  ".cm-scroller": { fontFamily: "var(--font-mono)", fontVariantLigatures: "none", lineHeight: "var(--lh-code)" },
   // Code uses the whole width from the left, next to its line numbers, unlike a note's centered column.
   // The left gap is on the lines, not the content: CodeMirror draws a selection from the
   // lines' padding edge, so this way it starts where the text does.
-  ".cm-content.cm-content": { fontSize: "0.9em", maxWidth: "none", margin: "0", padding: "0 var(--gap-4) 0 0" },
+  ".cm-content.cm-content": { fontSize: "var(--fs-code)", maxWidth: "none", margin: "0", padding: "0 var(--gap-4) 0 0" },
   ".cm-line.cm-line": { paddingLeft: "var(--gap-2)" },
-  ".cm-gutters": { backgroundColor: "var(--bg-editor)", border: "none", color: "var(--text-3)", fontSize: "0.82em" },
+  ".cm-gutters": { backgroundColor: "var(--bg-editor)", border: "none", color: "var(--text-3)", fontSize: "calc(var(--fs-code) * 0.91)" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
   // Not under the lines' left gap: the highlight starts where the text does, as a selection does.
@@ -656,18 +670,19 @@ export function codeFile(name: string, text: string): Extension {
   });
   return [
     codeFacet.of(true),
+    languageFacet.of(!!desc),
     indentConf.of(startIndent(text)),
     indentPicking,
     tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
-    numbersConf.of(numbersExt(showNumbers)),
+    numbersConf.of(numbersExt(!!desc && showNumbers)),
     changeGutter,
     guidesConf.of(guidesExt(showGuides)),
-    minimapConf.of(minimapExt(showMinimap)),
+    minimapConf.of(minimapExt(!!desc && showMinimap)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),
     codeFolding(),
-    foldGutter({ markerDOM: foldMarker }),
+    desc ? foldGutter({ markerDOM: foldMarker }) : [],
     bracketMatching(),
     closeBrackets(),
     indentOnInput(),
@@ -680,6 +695,7 @@ export function codeFile(name: string, text: string): Extension {
     language.of(ready ?? []),
     loader,
     codeLook,
+    desc ? codeBackground : plainLook,
     // An image can't go into code, and CodeMirror would insert a dropped SVG as text.
     EditorView.domEventHandlers({
       drop(e) {

@@ -68,28 +68,33 @@ export const insertLineAbove: Command = (view) => {
 /** Second keys after Ctrl+K. */
 const CHORDS: Record<string, Command> = { KeyD: skipOccurrence, Digit0: foldAll, KeyJ: unfoldAll };
 
+/** The editor waiting for a chord's second key, and since when. */
+let pending: { view: EditorView; at: number } | null = null;
+const waiting = (view: EditorView) => pending?.view === view && Date.now() - pending.at < 4000;
+/** Whether the next key finishes a chord, so the window's hotkeys must leave it to the editor. */
+export const chordPending = () => !!pending && pending.view.hasFocus && waiting(pending.view);
+
 /**
  * Ctrl+K chords. Handled here, ahead of every keymap: CodeMirror runs Jotsy's hotkeys (Ctrl+D,
  * Ctrl+J) before a chord's second key would get its turn.
  */
 function chords(): Extension {
-  let pending = 0;
   return Prec.highest(
     EditorView.domEventHandlers({
       keydown(e, view) {
         if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return false;
         const plainCtrl = e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey;
-        if (pending && Date.now() - pending < 4000) {
-          pending = 0;
+        if (waiting(view)) {
+          pending = null;
           const run = plainCtrl ? CHORDS[e.code] : undefined;
           // As in VS Code, a key that finishes no chord is swallowed.
           run?.(view);
           e.preventDefault();
           return true;
         }
-        pending = 0;
+        pending = null;
         if (plainCtrl && e.code === "KeyK") {
-          pending = Date.now();
+          pending = { view, at: Date.now() };
           e.preventDefault();
           return true;
         }
