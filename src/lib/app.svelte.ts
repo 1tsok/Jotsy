@@ -2,7 +2,7 @@
 
 import { tick } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { EditorState, Transaction, type StateEffect } from "@codemirror/state";
+import { EditorState, Transaction, type StateEffect, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
 import {
@@ -350,6 +350,8 @@ class AppStore {
   /** Lines added to a followed file since its view stopped following. */
   newLines = new SvelteMap<string, number>();
   private stamps = new Map<string, string>();
+  /** What each open file's stamp was when its text here was last known to match the disk. */
+  private matched = new Map<string, string>();
   /** .log files the user stopped following: not followed again on their own. */
   private unfollowed = new Set<string>();
   private polling = false;
@@ -1632,9 +1634,11 @@ class AppStore {
   }
 
   /** Brings a code file's unsaved mark, and its backup, up to date with its text. */
-  private markUnsaved(path: string, text: string | null = this.docText(path)) {
-    if (!this.savedText.has(path)) return;
-    if (text !== null && text !== this.savedText.get(path)) {
+  private markUnsaved(path: string, doc: Text | string | null = this.docText(path)) {
+    const saved = this.savedText.get(path);
+    if (saved === undefined) return;
+    // The length first: usually it tells, without making a string of the whole file on every key.
+    if (doc !== null && (doc.length !== saved?.length || doc.toString() !== saved)) {
       this.unsaved.add(path);
       this.backupSoon(path);
     } else {
@@ -1780,7 +1784,7 @@ class AppStore {
     this.active = path;
     this.selectInTree(path);
     const st = this.docs.get(path)!.state;
-    this.done = progress(st.doc.toString());
+    this.countDone(path, st.doc);
     const head = st.selection.main.head;
     const line = st.doc.lineAt(head);
     this.cursor = { line: line.number, col: head - line.from + 1 };
@@ -2265,11 +2269,17 @@ class AppStore {
     for (const path of [...this.docs.keys()]) {
       if (busy(path) || isDiskCopy(path)) continue;
       try {
+        // Read only if it changed: a big file takes a while.
+        const stamp = await api.fileStamp(path);
+        if (stamp && stamp === this.matched.get(path)) continue;
+        this.matched.delete(path);
         const disk = await api.readNote(path);
         // The user may have typed, or a save may have started, while the file was read.
         if (busy(path) || !this.docs.has(path)) continue;
         if (this.savedText.has(path)) await this.changedOnDisk(path, disk);
         else if (disk !== this.docText(path)) this.replaceDoc(path, disk);
+        // Not when the user has yet to say which version to keep.
+        if (stamp && disk === (this.savedText.has(path) ? this.savedText.get(path) : this.docText(path))) this.matched.set(path, stamp);
       } catch {
         // The file may have been moved or deleted; leave the open copy alone.
       }
@@ -2304,15 +2314,20 @@ class AppStore {
   // ---------- Saving ----------
 
   /** `local` is false for text copied in (from the other split pane or from disk): nothing to save. */
-  private changed(path: string, doc: string, local: boolean) {
+  private changed(path: string, doc: Text | string, local: boolean) {
     if (this.diff && (path === this.diff.a || path === this.diff.b)) this.refreshDiffSoon();
-    if (this.active === path) this.done = progress(doc);
+    if (this.active === path) this.countDone(path, doc);
     // Code files wait for Ctrl+S.
     if (this.savedText.has(path)) return this.markUnsaved(path, doc);
     if (!local) return;
     this.saveStatus = "saving";
     clearTimeout(this.timers.get(path));
-    this.timers.set(path, setTimeout(() => this.save(path, doc), SAVE_DELAY_MS));
+    this.timers.set(path, setTimeout(() => this.save(path, doc.toString()), SAVE_DELAY_MS));
+  }
+
+  /** Lines marked done are counted, and shown, only in notes. */
+  private countDone(path: string, doc: Text | string) {
+    if (!isCodePath(path)) this.done = progress(doc.toString());
   }
 
   private async save(path: string, doc: string) {
@@ -2362,7 +2377,7 @@ class AppStore {
     const doc = this.docs.get(path);
     if (doc) {
       doc.state = doc.state.update(imageLinksSpec(doc.state, names, pos)).state;
-      this.changed(path, doc.state.doc.toString(), true);
+      this.changed(path, doc.state.doc, true);
       return;
     }
     // The note's tab was closed or replaced meanwhile; it was saved then, so link it on disk.

@@ -69,6 +69,30 @@ describe("a code file", () => {
     await vi.waitFor(() => expect(api.readNote("n.md")).resolves.toBe("one\ntwo\n"));
   });
 
+  it("is read again on coming back to the window only if it changed on disk", async () => {
+    await openCode();
+    await internals.reloadFromDisk();
+    const read = vi.spyOn(api, "readNote");
+    await internals.reloadFromDisk();
+    expect(read).not.toHaveBeenCalled();
+
+    await api.writeNote("a.py", "x = 2\n");
+    await internals.reloadFromDisk();
+    expect(text()).toBe("x = 2\n");
+
+    // Put off while another dialog is open, not forgotten.
+    type("mine\n");
+    await api.writeNote("a.py", "x = 3\n");
+    app.modal = { kind: "choose" } as unknown as typeof app.modal;
+    await internals.reloadFromDisk();
+    app.modal = null;
+    const back = internals.reloadFromDisk();
+    await answer("load");
+    await back;
+    expect(text()).toBe("x = 3\n");
+    read.mockRestore();
+  });
+
   it("asks before closing with unsaved edits: cancel, save or drop them", async () => {
     await openCode();
     type("y = 2\n");

@@ -47,10 +47,17 @@ function lineCount(doc: Text, from: number, to: number): [first: number, count: 
   return [first, last - first + 1];
 }
 
+/** The last saved text looked at: the same one is compared after every pause in typing. */
+let lastBase: { saved: string; doc: Text } | null = null;
+function baseDoc(saved: string): Text {
+  if (lastBase?.saved !== saved) lastBase = { saved, doc: Text.of(saved.split(/\r?\n/)) };
+  return lastBase!.doc;
+}
+
 /** The marks for `state` against `saved`, line by line. */
 export function changeMarks(saved: string | null, doc: Text): { line: number; kind: Kind }[] {
-  const base = Text.of((saved ?? "").split(/\r?\n/));
   if (saved === null) return doc.length ? Array.from({ length: doc.lines }, (_, i) => ({ line: i + 1, kind: "added" as Kind })) : [];
+  const base = baseDoc(saved);
   const out: { line: number; kind: Kind }[] = [];
   for (const c of Chunk.build(base, doc, { scanLimit: 500, timeout: 200 })) {
     const [, inA] = lineCount(base, c.fromA, c.toA);

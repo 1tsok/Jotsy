@@ -26,6 +26,10 @@
 - The minimap marks the differences: red for text only on the left, green for text only on the right. Notes and plain text show it too while they're compared.
 - In a long file, the strip on the minimap's right edge shows the differences of the whole file. Click one to go there.
 
+### Big files
+
+- Searching, typing and scrolling stay quick in files of tens of megabytes.
+
 ### What's new
 
 - After an update, the sidebar corner shows what changed. About opens it again.

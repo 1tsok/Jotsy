@@ -1,7 +1,7 @@
 // CodeMirror 6 setup: plain-text editing with Markdown highlighting
 // (no live preview), plus formatting commands used by the context menu.
 
-import { EditorState, EditorSelection, Prec, Annotation, Compartment, Facet, type ChangeSpec, type Extension, type SelectionRange, type Transaction } from "@codemirror/state";
+import { EditorState, EditorSelection, Prec, Annotation, Compartment, Facet, type ChangeSpec, type Extension, type SelectionRange, type Text, type Transaction } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -15,6 +15,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewlineAndI
 import { search, searchKeymap, highlightSelectionMatches, openSearchPanel, searchPanelOpen, selectNextOccurrence } from "@codemirror/search";
 import { mount, unmount } from "svelte";
 import FindPanel from "./components/FindPanel.svelte";
+import { nextHit, previousHit } from "./hits";
 import { HighlightStyle, syntaxHighlighting, syntaxTree, indentUnit } from "@codemirror/language";
 import { markdown, markdownLanguage, insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
@@ -1311,7 +1312,7 @@ export interface EditorHooks {
   /** A code file's text as last saved, for its change marks (see changemarks.ts). */
   savedText?: () => string | null | undefined;
   /** `local` is false for text copied in from elsewhere (the other split pane, the file on disk). */
-  onChange: (doc: string, local: boolean) => void;
+  onChange: (doc: Text, local: boolean) => void;
   onCursor: (line: number, col: number) => void;
   /** The indent (or the note/code mode) changed, e.g. picked in the status bar or after a rename. */
   onIndent?: () => void;
@@ -1376,11 +1377,11 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
     findPanel,
     hooksFacet.of(hooks),
     savedTextFacet.of(hooks.savedText ?? (() => undefined)),
-    keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+    keymap.of([...defaultKeymap, ...historyKeymap, { key: "F3", run: nextHit, shift: previousHit, scope: "editor search-panel", preventDefault: true }, ...searchKeymap, indentWithTab]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {
         const local = u.transactions.filter((tr) => tr.docChanged && !tr.annotation(syncAnnotation));
-        hooks.onChange(u.state.doc.toString(), local.length > 0);
+        hooks.onChange(u.state.doc, local.length > 0);
         if (local.length) hooks.onTransactions?.(local);
       }
       const was = u.startState, now = u.state;

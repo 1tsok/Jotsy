@@ -222,7 +222,8 @@ class Minimap {
     const query = getSearchQuery(state);
     if (searchPanelOpen(state) && query.valid) {
       ctx.fillStyle = "rgba(242, 160, 40, 0.8)";
-      const cursor = query.getCursor(state);
+      // Only in the lines on the map: the whole file would be searched on every frame.
+      const cursor = query.getCursor(state, doc.line(firstLine).from, doc.line(lastLine).to);
       let lastY = -1;
       for (let k = 0; k < MAX_HITS; k++) {
         const next = cursor.next();
