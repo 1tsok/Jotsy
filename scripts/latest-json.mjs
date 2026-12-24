@@ -1,6 +1,8 @@
 // Writes latest.json, the file installed copies of Jotsy read to find a new version.
 // Run after `npm run tauri build`, then attach it to the GitHub release with the installer:
-//   node scripts/latest-json.mjs <release-notes.md>
+//   node scripts/latest-json.mjs
+// The notes are the version's part of src/lib/changelog.md, which the app shows as What's new.
+// They're also written to release-notes.md beside it, for the GitHub release.
 // The signature comes from the build (TAURI_SIGNING_PRIVATE_KEY); the updater refuses an
 // installer whose signature doesn't match the public key in tauri.conf.json.
 
@@ -16,8 +18,14 @@ if (!existsSync(sig)) {
   process.exit(1);
 }
 
-const notesFile = process.argv[2];
-const notes = notesFile ? readFileSync(notesFile, "utf8").trim() : "";
+const changelog = readFileSync("src/lib/changelog.md", "utf8").replaceAll("\r\n", "\n");
+const part = changelog.split(/^## /m).find((p) => p.split("\n", 1)[0].trim() === version);
+if (!part) {
+  console.error(`src/lib/changelog.md has nothing about ${version}: add it, then build again.`);
+  process.exit(1);
+}
+const notes = part.slice(part.indexOf("\n")).trim();
+writeFileSync(`${dir}/release-notes.md`, notes + "\n");
 const latest = {
   version,
   notes,

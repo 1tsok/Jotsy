@@ -272,6 +272,10 @@
       >
         <span class="update-dot"></span><span class="update-text">{updateLabel(version)}</span>
       </button>
+    {:else if app.unread.length}
+      <button class="version update" title="See what changed in this version" onclick={() => app.openWhatsNew()}>
+        <span class="update-dot"></span><span class="update-text">What's new in {__APP_VERSION__}</span>
+      </button>
     {:else}
       <span class="version" title="Jotsy version">{__APP_VERSION__}</span>
     {/if}

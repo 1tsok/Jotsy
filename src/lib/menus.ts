@@ -3,7 +3,7 @@
 import type { Command, EditorView } from "@codemirror/view";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { selectAll, toggleComment } from "@codemirror/commands";
-import type { StateCommand } from "@codemirror/state";
+import { bookmarkedLines, clearBookmarks, nextBookmark, prevBookmark, toggleBookmark } from "./bookmarks";
 import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLinesAsc, sortLinesDesc } from "./lines";
 import {
   Check,
@@ -52,6 +52,8 @@ import {
   CaseUpper,
   CaseLower,
   MessageSquareCode,
+  Bookmark,
+  BookmarkX,
   Braces,
   Minimize2,
   List,
@@ -448,7 +450,7 @@ export function tabMenu(path: string, close: () => void, split = false): MenuEnt
     pinned
       ? { label: "Unpin tab", icon: PinOff, action: () => app.togglePin(path) }
       : { label: "Pin tab", icon: Pin, action: () => app.togglePin(path) },
-    // The key is a hint, shown on every tab: F2 renames the open file.
+    // The key is a hint, shown on every tab. With the cursor in code, F2 goes to the next bookmark instead.
     { label: "Rename…", icon: Pencil, shortcut: hotkeys.key("rename"), action: () => void (app.renamingTab = path) },
     "sep",
     { label: "Compare with…", icon: GitCompare, action: () => void app.compareWith(path) },
@@ -784,6 +786,25 @@ export function editorMenu(
               lineItem(view, "Title Case", Type, changeCase("title"), "titleCase"),
             ],
           },
+          {
+            label: "Bookmarks",
+            icon: Bookmark,
+            submenu: [
+              lineItem(view, "Toggle bookmark", Bookmark, toggleBookmark, "toggleBookmark"),
+              { ...lineItem(view, "Next bookmark", ArrowDown, nextBookmark, "nextBookmark"), disabled: !bookmarkedLines(view.state).length },
+              { ...lineItem(view, "Previous bookmark", ArrowUp, prevBookmark, "prevBookmark"), disabled: !bookmarkedLines(view.state).length },
+              "sep" as const,
+              {
+                label: "Remove all bookmarks",
+                icon: BookmarkX,
+                disabled: !bookmarkedLines(view.state).length,
+                action: () => {
+                  clearBookmarks(view);
+                  view.focus();
+                },
+              },
+            ],
+          },
           { label: "Go to line…", icon: ListOrdered, shortcut: hotkeys.key("goToLine") || undefined, action: () => app.askGoToLine() },
           ...(isJson(view.state)
             ? [
@@ -797,8 +818,8 @@ export function editorMenu(
   ];
 }
 
-/** A Lines or Case item: runs `command` in the editor, shown with its hotkey. */
-function lineItem(view: EditorView, label: string, icon: MenuItem["icon"], command: StateCommand, id: CommandId): MenuItem {
+/** A Lines, Case or Bookmarks item: runs `command` in the editor, shown with its hotkey. */
+function lineItem(view: EditorView, label: string, icon: MenuItem["icon"], command: Command, id: CommandId): MenuItem {
   return {
     label,
     icon,

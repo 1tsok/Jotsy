@@ -13,6 +13,7 @@
   import { isExternal } from "$lib/api";
   import { watchFileDrops } from "$lib/filedrop";
   import { appWindow } from "$lib/window";
+  import { isCode } from "$lib/codefile";
   import { chordPending } from "$lib/vscodekeys";
   import { comboOf, hotkeys, type CommandId } from "$lib/hotkeys.svelte";
 
@@ -59,7 +60,7 @@
       if (!e.ctrlKey) return;
       e.preventDefault();
       const editor = e.target instanceof Element && e.target.closest(".cm-editor");
-      if (!editor || app.modal || app.settingsOpen || app.aboutOpen || app.ctx) return;
+      if (!editor || app.modal || app.settingsOpen || app.aboutOpen || app.whatsNew || app.ctx) return;
       if (wheel * e.deltaY < 0) wheel = 0;
       wheel += e.deltaY;
       if (Math.abs(wheel) < 50) return;
@@ -138,14 +139,16 @@
   /** Runs before the editor sees the key, so a hotkey wins over the editor's own keys. */
   function onKey(e: KeyboardEvent) {
     // Nothing runs behind a dialog, the settings or a context menu.
-    if (app.modal || app.settingsOpen || app.aboutOpen || app.ctx) return;
+    if (app.modal || app.settingsOpen || app.aboutOpen || app.whatsNew || app.ctx) return;
     const from = e.target instanceof HTMLElement ? e.target : document.body;
     // Keys typed while renaming belong to the name field.
     if (from.closest(".row[data-path] input, .tab input")) return;
     // The second key of Ctrl+K Ctrl+0 is the editor's.
     if (chordPending()) return;
     const combo = comboOf(e);
-    const id = hotkeys.command(combo);
+    const pane = app.splitView?.contentDOM.contains(from) ? app.splitView : app.view;
+    const inCode = !!pane?.contentDOM.contains(from) && isCode(pane.state);
+    const id = hotkeys.command(combo, inCode);
     if (id === "rename") {
       if (from.closest("input, textarea")) return;
       rename(from);

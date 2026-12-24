@@ -1,0 +1,24 @@
+<!-- What users see in "What's new" after an update, and the GitHub release notes
+     (scripts/latest-json.mjs takes the released version's part). Newest version first.
+     Plain text only: "## version", "### heading", "- item". -->
+
+## 1.9.0
+
+### Bookmarks in code
+
+- Ctrl+F2 or a click in the left margin bookmarks a line. F2 and Shift+F2 go to the next and the previous bookmark.
+- Bookmarks stay after a restart. Right-click → Bookmarks has all the commands.
+- With the cursor in code, F2 no longer renames the file. It still does in the files tree and in notes.
+
+### What's new
+
+- After an update, the sidebar corner shows what changed. About opens it again.
+
+## 1.8.0
+
+### Fonts and text size
+
+- Settings → Appearance: choose the font for notes (System, Inter, Literata) and for code (Consolas, Cascadia, JetBrains Mono), their sizes, and the line spacing. Consolas is the new default for code.
+- Ctrl+= and Ctrl+- or Ctrl+wheel make the text larger or smaller, Ctrl+0 brings its size back. Notes and code files keep separate sizes.
+- Code files have a darker background and tighter lines; in the dark theme, so do code blocks in notes.
+- Plain text files (.txt, .log) look like text: no line numbers, folding arrows or minimap.

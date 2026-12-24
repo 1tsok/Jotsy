@@ -23,6 +23,7 @@ import { liveMarks, INDENT_PX, inInlineCode, CALLOUT_COLORS } from "./livemarks"
 import { videoPaste } from "./links";
 import { htmlListPaste } from "./pastehtml";
 import { savedTextFacet } from "./changemarks";
+import { bookmarkedLines, nextBookmark, prevBookmark, setBookmarks, toggleBookmark } from "./bookmarks";
 import { minimapHighlighter } from "./minimap";
 import { autoLanguage, wrapInCodeBlock } from "./codelang";
 import { calloutCompletion } from "./calloutcomplete";
@@ -1086,7 +1087,7 @@ const softBreakOutsideMarks = outsideMarks((view) => softBreakInList(view) || in
 /** Runs the one of `commands` whose hotkey was pressed. */
 function runHotkey(commands: Partial<Record<CommandId, (view: EditorView) => boolean>>) {
   return (view: EditorView, e: KeyboardEvent) => {
-    const id = hotkeys.command(comboOf(e));
+    const id = hotkeys.command(comboOf(e), isCode(view.state));
     return (id && commands[id]?.(view)) || false;
   };
 }
@@ -1129,6 +1130,9 @@ const codeKeys = Prec.highest(
         sortLinesDesc,
         removeDuplicateLines,
         removeEmptyLines,
+        toggleBookmark,
+        nextBookmark,
+        prevBookmark,
       }),
     },
   ]),
@@ -1313,6 +1317,8 @@ export interface EditorHooks {
   onIndent?: () => void;
   /** Local (non-synced) document transactions, for mirroring into a split pane. */
   onTransactions?: (trs: readonly Transaction[]) => void;
+  /** Bookmarks changed: set or taken off (`local`), or moved by an edit. */
+  onBookmarks?: (lines: number[], local: boolean) => void;
   /** Failures in async editor work, such as saving a pasted image. */
   onError?: (e: unknown) => void;
   /** Images saved for this note after the view moved on to another note. */
@@ -1377,6 +1383,11 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
         if (local.length) hooks.onTransactions?.(local);
       }
       const was = u.startState, now = u.state;
+      const lines = bookmarkedLines(now);
+      if (lines.join() !== bookmarkedLines(was).join()) {
+        const local = u.transactions.some((tr) => tr.effects.some((e) => e.is(setBookmarks)) && !tr.annotation(syncAnnotation));
+        hooks.onBookmarks?.(lines, local);
+      }
       if (
         was.facet(indentUnit) !== now.facet(indentUnit) ||
         was.tabSize !== now.tabSize ||

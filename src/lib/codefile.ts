@@ -32,6 +32,7 @@ import {
   rectangularSelection,
   type BlockInfo,
 } from "@codemirror/view";
+import { bookmarks } from "./bookmarks";
 import { changeGutter } from "./changemarks";
 import { vscodeKeys } from "./vscodekeys";
 import { minimapExt } from "./minimap";
@@ -630,7 +631,7 @@ const codeLook = EditorView.theme({
   ".cm-content.cm-content": { fontSize: "var(--fs-code)", maxWidth: "none", margin: "0", padding: "0 var(--gap-4) 0 0" },
   ".cm-line.cm-line": { paddingLeft: "var(--gap-2)" },
   ".cm-gutters": { backgroundColor: "var(--bg-editor)", border: "none", color: "var(--text-3)", fontSize: "calc(var(--fs-code) * 0.91)" },
-  ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 2px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
   // Not under the lines' left gap: the highlight starts where the text does, as a selection does.
   ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)", backgroundClip: "content-box" },
@@ -675,6 +676,7 @@ export function codeFile(name: string, text: string): Extension {
     indentPicking,
     tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
+    bookmarks,
     numbersConf.of(numbersExt(!!desc && showNumbers)),
     changeGutter,
     guidesConf.of(guidesExt(showGuides)),

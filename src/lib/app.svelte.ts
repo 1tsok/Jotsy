@@ -18,6 +18,7 @@ import {
   type SearchHit,
   type DropResult,
 } from "./api";
+import { moveBookmarks, saveBookmarks, savedBookmarks, setBookmarks } from "./bookmarks";
 import { refreshChanges } from "./changemarks";
 import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
 import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
@@ -27,6 +28,7 @@ import { loadAttachments } from "./attachments";
 import { setLanguagePicker } from "./codelang";
 import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
+import { markNotesRead, notesSince, unreadNotes, VERSIONS, type VersionNotes } from "./whatsnew";
 import { isUpdateMode, type UpdateHandle, type UpdateMode } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
 import {
@@ -293,6 +295,10 @@ class AppStore {
   unusedImages = $state(0);
   settingsOpen = $state(false);
   aboutOpen = $state(false);
+  /** Versions installed since the user last read What's new; the sidebar offers them. */
+  unread = $state<VersionNotes[]>([]);
+  /** What the open What's new dialog shows; null when it's closed. */
+  whatsNew = $state<VersionNotes[] | null>(null);
   ctx = $state<ContextMenuState | null>(null);
   modal = $state<Modal | null>(null);
   theme = $state<Theme>((localStorage.getItem("jotsy.theme") as Theme) || "system");
@@ -391,6 +397,8 @@ class AppStore {
     await this.openLaunched();
     void api.keepOutside([...this.tabs, ...this.splitTabs].filter(isExternal)).catch(() => {});
     this.keepsSession = true;
+    // The session is written after this, so a first start has none yet.
+    this.unread = unreadNotes(__APP_VERSION__, localStorage.getItem(SESSION_KEY) !== null);
     // Only the main window looks for updates: at start, then every few hours.
     void this.checkForUpdate();
     setInterval(() => void this.checkForUpdate(), UPDATE_CHECK_MS);
@@ -484,6 +492,15 @@ class AppStore {
     this.updateStep = "found";
   }
 
+  /** Opens What's new: the unread versions, or the running one again. */
+  openWhatsNew() {
+    this.aboutOpen = false;
+    const current = VERSIONS.filter((v) => v.version === __APP_VERSION__);
+    this.whatsNew = this.unread.length ? this.unread : current;
+    this.unread = [];
+    markNotesRead(__APP_VERSION__);
+  }
+
   setUpdateMode(mode: UpdateMode) {
     this.updateMode = mode;
     localStorage.setItem(UPDATE_MODE_KEY, mode);
@@ -573,6 +590,8 @@ class AppStore {
         // Not undoable: undo can't go back past the start.
         doc.state = doc.state.update({ changes: { from: 0, to: doc.state.doc.length, insert: edits }, annotations: Transaction.addToHistory.of(false) }).state;
         this.markUnsaved(path, edits);
+        // Again, now for the lines the file on disk doesn't have.
+        this.restoreBookmarks(doc);
       }
       const at = Math.min(Math.max(cursors[path] ?? 0, 0), doc.state.doc.length);
       doc.state = doc.state.update({ selection: { anchor: at } }).state;
@@ -765,6 +784,7 @@ class AppStore {
   /** Re-keys tabs, documents, history and folder state after a rename or move. */
   private remapPaths(from: string, to: string) {
     const map = (p: string) => (p === from ? to : p.startsWith(from + "/") ? to + p.slice(from.length) : p);
+    moveBookmarks(map);
     for (const [k, doc] of [...this.docs]) {
       const nk = map(k);
       if (nk !== k) {
@@ -1378,6 +1398,7 @@ class AppStore {
   /** Shows notes dropped on the window or opened from Explorer, each in its own tab; the last one ends up active. */
   async openDropped({ paths, error }: DropResult) {
     this.menuOpen = this.settingsOpen = this.aboutOpen = false;
+    this.whatsNew = null;
     this.ctx = null;
     if (paths.length) await this.refreshTree();
     for (const path of paths) {
@@ -1674,12 +1695,14 @@ class AppStore {
           this.indentRuled = indentSource(this.view.state) === "editorconfig";
         },
         onTransactions: (trs) => this.mirror(ref.path, trs, "main"),
+        onBookmarks: (lines, local) => this.bookmarked(ref.path, lines, local, "main"),
         onError: (e) => this.fail(e),
         beforeImages: () => this.readyForImages(ref.path),
         onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
       }, path),
     };
     this.docs.set(path, doc);
+    this.restoreBookmarks(doc);
     void this.loadRules(path);
     return doc;
   }
@@ -2032,12 +2055,38 @@ class AppStore {
       onChange: (t, local) => this.changed(ref.path, t, local),
       onCursor: () => {},
       onTransactions: (trs) => this.mirror(ref.path, trs, "split"),
+      onBookmarks: (lines, local) => this.bookmarked(ref.path, lines, local, "split"),
       onError: (e) => this.fail(e),
       beforeImages: () => this.readyForImages(ref.path),
       onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
     }, path);
     const effect = ruleIndent(st, this.rules.get(path)?.indent ?? null);
-    return effect ? st.update({ effects: effect }).state : st;
+    const effects: StateEffect<unknown>[] = [setBookmarks.of(savedBookmarks(path))];
+    if (effect) effects.push(effect);
+    return st.update({ effects }).state;
+  }
+
+  // ---------- Bookmarks ----------
+
+  private restoreBookmarks(doc: Doc) {
+    const lines = savedBookmarks(doc.ref.path);
+    if (lines.length) doc.state = doc.state.update({ effects: setBookmarks.of(lines) }).state;
+  }
+
+  /** Keeps a file's bookmarks, and shows ones just set (`local`) in the other pane with the same file. */
+  private bookmarked(path: string, lines: number[], local: boolean, from: "main" | "split") {
+    if (!isDiskCopy(path)) saveBookmarks(path, lines);
+    if (!local) return;
+    const spec = { effects: setBookmarks.of(lines), annotations: syncAnnotation.of(true) };
+    if (from === "split") {
+      const doc = this.docs.get(path);
+      if (this.active === path && this.view) this.view.dispatch(spec);
+      else if (doc) doc.state = doc.state.update(spec).state;
+      return;
+    }
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec);
+    const kept = this.splitStates.get(path);
+    if (kept) this.splitStates.set(path, kept.update(spec).state);
   }
 
   /** Closes the split pane; one at a time, as each may ask about unsaved edits. */
