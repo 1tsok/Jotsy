@@ -33,6 +33,8 @@ import {
   type BlockInfo,
 } from "@codemirror/view";
 import { bookmarks } from "./bookmarks";
+import { occurrences } from "./occurrences";
+import { enclosingBrackets } from "./brackets";
 import { changeGutter } from "./changemarks";
 import { vscodeKeys } from "./vscodekeys";
 import { allowMinimap, minimapExt } from "./minimap";
@@ -645,7 +647,7 @@ const codeLook = EditorView.theme({
   ".cm-gutters:hover .cm-fold-open": { opacity: "1" },
   ".cm-fold-closed": { display: "inline-flex", transform: "rotate(-90deg)", color: "var(--text-1)" },
   ".cm-foldPlaceholder": { backgroundColor: "var(--hover)", border: "none", color: "var(--text-2)", padding: "0 4px", margin: "0 2px" },
-  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid var(--border)" },
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid color-mix(in srgb, var(--text-1) 45%, transparent)", outlineOffset: "-1px" },
   "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "color-mix(in srgb, var(--danger) 25%, transparent)" },
   ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "wavy underline var(--danger)", textUnderlineOffset: "3px" },
   ".cm-lint-marker": { width: "0.9em", height: "0.9em" },
@@ -684,9 +686,11 @@ export function codeFile(name: string, text: string): Extension {
     minimapConf.of(minimapExt(!!desc && showMinimap)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),
+    occurrences,
     codeFolding(),
     desc ? foldGutter({ markerDOM: foldMarker }) : [],
     bracketMatching(),
+    enclosingBrackets,
     closeBrackets(),
     indentOnInput(),
     // Alt+drag selects a column.

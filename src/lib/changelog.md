@@ -10,6 +10,11 @@
 - Bookmarks stay after a restart. Right-click → Bookmarks has all the commands.
 - With the cursor in code, F2 no longer renames the file. It still does in the files tree and in notes.
 
+### Same words and brackets in code
+
+- With the cursor in a word, the same words in view are lightly marked. Select a word or an expression, and its like stand out clearly.
+- The closest brackets around the cursor are marked, not only the ones right by it.
+
 ### Comparing files
 
 - The minimap marks the differences: red for text only on the left, green for text only on the right. Notes and plain text show it too while they're compared.

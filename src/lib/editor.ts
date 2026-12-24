@@ -1329,6 +1329,8 @@ export interface EditorHooks {
 
 /** Everything that makes the editor a Markdown note. */
 const noteMode: Extension = [
+  // Whole words only, so double-clicking a space doesn't light up every other space. Code has its own (occurrences.ts).
+  highlightSelectionMatches({ wholeWords: true }),
   // Tab indents by one tab; nested list levels line up with their guides.
   indentUnit.of("\t"),
   EditorState.tabSize.of(4),
@@ -1361,8 +1363,6 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
   const extensions: Extension[] = [
     history(),
     drawSelection(),
-    // Whole words only, so double-clicking a space doesn't light up every other space.
-    highlightSelectionMatches({ wholeWords: true }),
     mode.of(modeFor(path, doc)),
     diffMarks,
     // "Compare with disk" shows the saved text as a tab of its own, which can't be edited.
