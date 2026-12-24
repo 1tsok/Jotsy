@@ -45,6 +45,7 @@ import { invertedEffects } from "@codemirror/commands";
 import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import { indentationMarkers } from "@replit/codemirror-indentation-markers";
 import { fileLanguage } from "./codelang";
+import { chosenLanguage } from "./langchoice";
 
 const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
 
@@ -54,7 +55,7 @@ export const isCode = (state: EditorState) => state.facet(codeFacet);
 const languageFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
 
 /** A file in a language Jotsy knows; .txt, .log etc. are plain text, without line numbers and the minimap. */
-const hasLanguage = (state: EditorState) => state.facet(languageFacet);
+export const hasLanguage = (state: EditorState) => state.facet(languageFacet);
 
 // ---------- Indentation ----------
 
@@ -563,7 +564,7 @@ const jsonLint: Extension = [
 export const isJsonName = (name: string) => /\.json$/i.test(name);
 
 const jsonFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
-/** Whether the editor shows a .json file: it gets Format and Minify JSON. */
+/** Whether the editor shows JSON: it gets Format and Minify JSON. */
 export const isJson = (state: EditorState) => state.facet(jsonFacet);
 
 /**
@@ -655,10 +656,20 @@ const codeLook = EditorView.theme({
   ".cm-tooltip-lint": { backgroundColor: "var(--bg-popover)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" },
 });
 
+/**
+ * What goes with `codeFile` when it takes the place of another setup: CodeMirror keeps the old
+ * contents of compartments inside it. That's right for the indent, but not for these.
+ */
+export const languageParts = (name: string): StateEffect<unknown>[] => {
+  const known = !!fileLanguage(name);
+  return [numbersConf.reconfigure(numbersExt(known && showNumbers)), minimapConf.reconfigure(minimapExt(known && showMinimap))];
+};
+
 /** The editor setup for the code file `name` holding `text`. */
 export function codeFile(name: string, text: string): Extension {
   const language = new Compartment();
   const desc = fileLanguage(name);
+  const json = desc?.name === "JSON" && (isJsonName(name) || !!chosenLanguage(name));
   const ready = desc?.support;
   // Each language loads the first time a file uses it; until then the text is plain.
   const loader = ViewPlugin.define((view) => {
@@ -701,7 +712,7 @@ export function codeFile(name: string, text: string): Extension {
     crosshairCursor(),
     keymap.of([...closeBracketsKeymap, ...foldKeymap]),
     vscodeKeys,
-    isJsonName(name) ? [jsonLint, jsonFacet.of(true)] : [],
+    json ? [jsonLint, jsonFacet.of(true)] : [],
     language.of(ready ?? []),
     loader,
     codeLook,

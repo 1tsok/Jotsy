@@ -32,7 +32,7 @@ import { NEW_TABLE } from "./tablemodel";
 import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
-import { codeFile, formatJson, indentSource, isCode } from "./codefile";
+import { codeFile, languageParts, formatJson, indentSource, isCode } from "./codefile";
 import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLinesAsc, sortLinesDesc } from "./lines";
 import { api, baseName, isMarkdownFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
@@ -1356,8 +1356,11 @@ const modeFor = (path: string, text: string): Extension =>
   // Notes always wrap; code files as Settings say (codeFile).
   isMarkdownFile(path) ? [noteMode, EditorView.lineWrapping] : [codeFile(baseName(path), text), codeKeys];
 
-/** Switches a state to the mode its file's name calls for. */
-export const modeEffect = (path: string, text: string) => mode.reconfigure(modeFor(path, text));
+/** Switches a state to the mode its file's name, or the language picked for it, calls for. */
+export const modeEffects = (path: string, text: string) => [
+  mode.reconfigure(modeFor(path, text)),
+  ...(isMarkdownFile(path) ? [] : languageParts(baseName(path))),
+];
 
 /** The editor state for a file; `path` decides whether it opens as a note or as code. */
 export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): EditorState {

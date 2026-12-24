@@ -8,6 +8,7 @@ import { syntaxTree } from "@codemirror/language";
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import type { EditorState } from "@codemirror/state";
+import { chosenLanguage } from "./langchoice";
 import { EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
 
 /** An opening or closing fence line: indentation, the fence, and the info string. */
@@ -64,8 +65,14 @@ export function languageOf(info: string): LanguageDescription | null {
   return LanguageDescription.matchLanguageName(languages, word, true);
 }
 
-/** The language of a file, by its name. */
+/** The language of a file: the one picked for its kind, or by its name. */
 export function fileLanguage(name: string): LanguageDescription | null {
+  const chosen = chosenLanguage(name);
+  if (chosen === PLAIN) return null;
+  return languages.find((l) => l.name === chosen) ?? languageByName(name);
+}
+
+export function languageByName(name: string): LanguageDescription | null {
   return LanguageDescription.matchFilename(languages, name) ?? LanguageDescription.matchFilename(languages, name.toLowerCase());
 }
 
@@ -238,18 +245,31 @@ export function setLanguagePicker(p: Picker) {
   picker = p;
 }
 
+/** Every language, the common ones first. */
+function allLanguages(): LanguageDescription[] {
+  const common = COMMON.map((n) => languages.find((l) => l.name === n)).filter((l): l is LanguageDescription => !!l);
+  const rest = languages.filter((l) => !COMMON.includes(l.name)).sort((a, b) => a.name.localeCompare(b.name));
+  return [...common, ...rest];
+}
+
+/** Every language for a file, by name; "text" is plain text. */
+export function fileLanguageOptions(name: string): LanguagePickOption[] {
+  const now = fileLanguage(name)?.name ?? PLAIN;
+  return [{ value: PLAIN, label: "Plain text" }, ...allLanguages().map((l) => ({ value: l.name, label: l.name }))].map((o) => ({
+    ...o,
+    hint: o.value === now ? "Current" : undefined,
+  }));
+}
+
 /** Every language for the picker: the guess first, then plain text, the common ones, the rest. */
 function pickOptions(guess: string | null, current: string): LanguagePickOption[] {
-  const byName = new Map(languages.map((l) => [l.name, l]));
-  const common = COMMON.map((n) => byName.get(n)).filter((l): l is LanguageDescription => !!l);
-  const rest = languages.filter((l) => !COMMON.includes(l.name)).sort((a, b) => a.name.localeCompare(b.name));
   const currentName = languageOf(current)?.name;
   const opts: LanguagePickOption[] = [];
   const guessDesc = guess ? languageOf(guess) : null;
   if (guessDesc && guessDesc.name !== currentName) opts.push({ value: fenceName(guessDesc), label: guessDesc.name, hint: "Detected" });
   const isPlain = !current.trim() || PLAIN_WORDS.has(current.trim().split(/\s+/)[0].toLowerCase());
   opts.push({ value: PLAIN, label: "Plain text", hint: isPlain ? "Current" : undefined });
-  for (const l of [...common, ...rest]) {
+  for (const l of allLanguages()) {
     if (l === guessDesc && l.name !== currentName) continue;
     opts.push({ value: fenceName(l), label: l.name, hint: l.name === currentName ? "Current" : undefined });
   }

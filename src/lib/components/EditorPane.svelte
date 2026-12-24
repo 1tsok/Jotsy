@@ -5,8 +5,9 @@
   import { ArrowDown, ArrowLeft, ArrowRight, CircleCheck, SquarePen } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
-  import { displayName, fileKind, crumbParts, isMarkdownFile, isExternal, clipboardContents } from "$lib/api";
-  import { editorMenu, formatMenu, indentMenu, placeCursorForMenu } from "$lib/menus";
+  import { baseName, displayName, crumbParts, isMarkdownFile, isExternal, clipboardContents } from "$lib/api";
+  import { choiceScope } from "$lib/langchoice";
+  import { editorMenu, formatMenu, indentMenu, languageMenu, placeCursorForMenu } from "$lib/menus";
   import { encodingLabel, formatLabel, EOL_LABELS } from "$lib/fileformat";
   import OutsideNote from "./OutsideNote.svelte";
   import SplitPane from "./SplitPane.svelte";
@@ -40,6 +41,18 @@
     if (!app.format) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     app.ctx = { x: r.left, y: r.top - 4, items: formatMenu(app.format), above: true };
+  }
+
+  // Picking a language goes for all of these files.
+  const languageTitle = $derived.by(() => {
+    const scope = choiceScope(baseName(app.active ?? ""));
+    return scope.startsWith("*") ? `Language of ${scope} files` : "Language of this file";
+  });
+
+  function onLanguageClick(e: MouseEvent) {
+    if (!app.active) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    app.ctx = { x: r.left, y: r.top - 4, items: languageMenu(baseName(app.active)), above: true };
   }
 
   // Status bar hints: what .editorconfig sets for this file.
@@ -133,7 +146,13 @@
         </button>
       {/if}
       <!-- After the encoding, as VS Code has it. -->
-      <span>{fileKind(app.active)}</span>
+      {#if isMarkdownFile(app.active)}
+        <span>{app.languageName(app.active)}</span>
+      {:else}
+        <button class="stat" title={languageTitle} onclick={onLanguageClick}>
+          {app.languageName(app.active)}
+        </button>
+      {/if}
       {#if follow !== undefined && app.active}
         {@const path = app.active}
         <button

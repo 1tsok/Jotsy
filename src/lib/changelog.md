@@ -30,6 +30,14 @@
 
 - Searching, typing and scrolling stay quick in files of tens of megabytes.
 
+### Language of a file
+
+- Click the language in the status bar to pick another, or plain text. It goes for all files with that extension; Auto goes back to the usual one.
+
+### Finding whole words
+
+- Whole word in the find bar leaves out longer words: frame no longer finds frames.
+
 ### What's new
 
 - After an update, the sidebar corner shows what changed. About opens it again.

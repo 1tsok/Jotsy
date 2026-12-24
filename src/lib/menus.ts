@@ -3,6 +3,8 @@
 import type { Command, EditorView } from "@codemirror/view";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { selectAll, toggleComment } from "@codemirror/commands";
+import { languageByName, PLAIN } from "./codelang";
+import { chosenLanguage } from "./langchoice";
 import { bookmarkedLines, clearBookmarks, nextBookmark, prevBookmark, toggleBookmark } from "./bookmarks";
 import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLinesAsc, sortLinesDesc } from "./lines";
 import {
@@ -361,6 +363,24 @@ export function indentMenu(now: Indent): MenuEntry[] {
     { label: "Convert indentation to spaces", icon: Replace, action: set({ ...now, tabs: false }, true) },
     { label: "Convert indentation to tabs", icon: Replace, action: set({ ...now, tabs: true }, true) },
     ...(app.rulesNow ? ["sep" as const, { label: "Open .editorconfig", icon: FileCog, action: () => app.openEditorConfig() }] : []),
+  ];
+}
+
+/** Offered at once; the rest are in "All languages…". */
+const MENU_LANGUAGES = ["Python", "JavaScript", "JSON", "YAML", "XML", "Shell", "PowerShell"];
+
+/** The status bar's language menu for the code file `name`. */
+export function languageMenu(name: string): MenuEntry[] {
+  const chosen = chosenLanguage(name);
+  const names = chosen && chosen !== PLAIN && !MENU_LANGUAGES.includes(chosen) ? [chosen, ...MENU_LANGUAGES] : MENU_LANGUAGES;
+  const item = (value: string, label = value) => ({ label, checked: chosen === value, action: () => app.setFileLanguage(value) });
+  return [
+    { label: `Auto (${languageByName(name)?.name ?? "Plain text"})`, checked: chosen === null, action: () => app.setFileLanguage(null) },
+    "sep",
+    ...names.map((n) => item(n)),
+    item(PLAIN, "Plain text"),
+    "sep",
+    { label: "All languages…", action: () => app.pickFileLanguage() },
   ];
 }
 

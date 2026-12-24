@@ -13,7 +13,7 @@
     replaceAll,
     closeSearchPanel,
   } from "@codemirror/search";
-  import { Search, ArrowUp, ArrowDown, SquareDashedText, X, CaseSensitive, Regex, Replace, ReplaceAll } from "@lucide/svelte";
+  import { Search, ArrowUp, ArrowDown, SquareDashedText, X, CaseSensitive, WholeWord, Regex, Replace, ReplaceAll } from "@lucide/svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
   import { collectHits, nextHit, previousHit, type Hit } from "$lib/hits";
 
@@ -24,6 +24,7 @@
   let search = $state(start.search);
   let replace = $state(start.replace);
   let caseSensitive = $state(start.caseSensitive);
+  let wholeWord = $state(start.wholeWord);
   let regexp = $state(start.regexp);
   let showReplace = $state(untrack(() => replaceMode));
   let total = $state(0);
@@ -37,7 +38,7 @@
   const LIMIT = 1000;
 
   function commit() {
-    const q = new SearchQuery({ search, replace, caseSensitive, regexp, literal: !regexp });
+    const q = new SearchQuery({ search, replace, caseSensitive, wholeWord, regexp, literal: !regexp });
     if (!q.eq(getSearchQuery(view.state))) view.dispatch({ effects: setSearchQuery.of(q) });
     count();
   }
@@ -78,6 +79,7 @@
       search = q.search;
       replace = q.replace;
       caseSensitive = q.caseSensitive;
+      wholeWord = q.wholeWord;
       regexp = q.regexp;
     }
     if (u.docChanged || !q.eq(getSearchQuery(u.startState))) count();
@@ -145,6 +147,15 @@
         onclick={() => ((caseSensitive = !caseSensitive), commit())}
       >
         <CaseSensitive size={16} strokeWidth={1.75} />
+      </button>
+      <button
+        class="toggle"
+        class:on={wholeWord}
+        title="Whole word"
+        aria-pressed={wholeWord}
+        onclick={() => ((wholeWord = !wholeWord), commit())}
+      >
+        <WholeWord size={16} strokeWidth={1.75} />
       </button>
       <button
         class="toggle"

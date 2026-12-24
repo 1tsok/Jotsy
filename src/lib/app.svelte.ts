@@ -11,6 +11,7 @@ import {
   displayName,
   isMarkdownFile,
   baseName,
+  fileKind,
   isExternal,
   isTauri,
   copyText,
@@ -22,11 +23,12 @@ import { moveBookmarks, saveBookmarks, savedBookmarks, setBookmarks } from "./bo
 import { setSuggestWhileTyping } from "./codecomplete";
 import { refreshChanges } from "./changemarks";
 import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
-import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
+import { createState, modeEffects, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
 import { syncFocus, setCalloutMenu } from "./livemarks";
 import { loadAttachments } from "./attachments";
-import { setLanguagePicker } from "./codelang";
+import { fileLanguageOptions, setLanguagePicker } from "./codelang";
+import { chooseLanguage, choiceScope } from "./langchoice";
 import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
 import { markNotesRead, notesSince, unreadNotes, VERSIONS, type VersionNotes } from "./whatsnew";
@@ -1355,15 +1357,51 @@ class AppStore {
 
   /** Puts every editor state of a file renamed `from` → `path` into the mode its new name calls for. */
   private applyMode(from: string, path: string) {
-    const doc = this.docs.get(path);
-    if (!doc || isMarkdownFile(from) === isMarkdownFile(path)) return;
-    const spec = { effects: modeEffect(path, this.docText(path) ?? "") };
-    if (this.active === path && this.view) this.view.dispatch(spec);
-    else doc.state = doc.state.update(spec).state;
-    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec);
-    const kept = this.splitStates.get(path);
-    if (kept) this.splitStates.set(path, kept.update(spec).state);
+    if (!this.docs.has(path) || isMarkdownFile(from) === isMarkdownFile(path)) return;
+    this.resetMode(path);
     this.syncKind(path);
+  }
+
+  private resetMode(path: string) {
+    const doc = this.docs.get(path);
+    const spec = (st: EditorState) => ({ effects: modeEffects(path, st.doc.toString()) });
+    if (this.active === path && this.view) this.view.dispatch(spec(this.view.state));
+    else if (doc) doc.state = doc.state.update(spec(doc.state)).state;
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state));
+    const kept = this.splitStates.get(path);
+    if (kept) this.splitStates.set(path, kept.update(spec(kept)).state);
+  }
+
+  /** Goes up when a language is picked, so what shows a file's language is worked out again. */
+  private languageChoice = $state(0);
+  /** The file's language for the status bar. */
+  languageName(path: string): string {
+    void this.languageChoice;
+    return fileKind(path);
+  }
+
+  /**
+   * The active file's language, by name, "text" for plain text or null for the file name's own.
+   * It goes for every file with that extension, now and later.
+   */
+  setFileLanguage(language: string | null) {
+    if (!this.active || !isCodePath(this.active)) return;
+    const name = baseName(this.active);
+    chooseLanguage(name, language);
+    this.languageChoice++;
+    const scope = choiceScope(name);
+    for (const path of new Set([...this.docs.keys(), ...this.splitStates.keys(), ...(this.splitPath ? [this.splitPath] : [])]))
+      if (isCodePath(path) && choiceScope(baseName(path)) === scope) this.resetMode(path);
+    this.view?.focus();
+  }
+
+  async pickFileLanguage() {
+    const path = this.active;
+    if (!path) return;
+    const options = fileLanguageOptions(baseName(path));
+    const language = await this.pick({ title: "File language", placeholder: "Search languages", options });
+    if (language && this.active === path) this.setFileLanguage(language);
+    this.view?.focus();
   }
 
   /** After a rename between note and code: a note saves itself, code waits for Ctrl+S. */
