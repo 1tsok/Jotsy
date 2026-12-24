@@ -65,10 +65,29 @@ function droppedNotes(files: File[], dir: string): Promise<DropResult> {
   });
 }
 
+async function readFile(path: string): Promise<{ text: string; size: number }> {
+  const bytes = await invoke<ArrayBuffer>("read_note", { path });
+  const [size, length, id] = [0, 8, 16].map((at) => Number(new DataView(bytes).getBigUint64(at, true)));
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const parts = [decoder.decode(new Uint8Array(bytes, 24), { stream: true })];
+  // A big file comes in pieces, so the window can answer in between.
+  for (let at = bytes.byteLength - 24; at < length; ) {
+    const piece = await invoke<ArrayBuffer>("read_more", { id, at });
+    if (!piece.byteLength) throw new Error("The file couldn't be read. Try again.");
+    parts.push(decoder.decode(piece, { stream: true }));
+    at += piece.byteLength;
+  }
+  return { text: parts.join("") + decoder.decode(), size };
+}
+
 const tauriApi = {
   vaultInfo: () => invoke<{ root: string; attachments: string }>("vault_info"),
   listTree: () => invoke<Entry[]>("list_tree"),
-  readNote: (path: string) => invoke<string>("read_note", { path }),
+  readNote: async (path: string) => (await readFile(path)).text,
+  /** A file's text, and its size on disk in bytes. */
+  readFile,
+  /** What was added to a file since it was `from` bytes long and its text ended with `tail`; null when only reading all of it can tell. */
+  readAppended: (path: string, from: number, tail: string) => invoke<{ text: string; size: number } | null>("read_appended", { path, from, tail }),
   writeNote: (path: string, content: string) => invoke<void>("write_note", { path, content }),
   fileFormat: (path: string) => invoke<FileFormat>("file_format", { path }),
   /** Saves `content` stored as `format` from now on; fails, changing nothing, if the text doesn't fit it. */

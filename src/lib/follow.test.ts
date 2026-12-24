@@ -41,6 +41,33 @@ describe("following a file", () => {
     expect(undoDepth(view.state)).toBe(0);
   });
 
+  it("reads on in a big file, and all of it when it starts over", async () => {
+    const big = "2026-12-24 INFO a line of the log\n".repeat(40_000);
+    await openFile("big.log", big);
+    const whole = vi.spyOn(api, "readFile");
+    const more = vi.spyOn(api, "readAppended");
+    await poll();
+    expect([whole.mock.calls.length, more.mock.calls.length]).toEqual([0, 0]);
+    for (const [i, end] of ["one\n", "one\ntwo\n"].entries()) {
+      await api.writeNote("big.log", big + end);
+      await poll();
+      expect(text() === big + end).toBe(true);
+      expect([whole.mock.calls.length, more.mock.calls.length]).toEqual([0, i + 1]);
+      expect(app.unsaved.has("big.log")).toBe(false);
+    }
+    view.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(app.unsaved.has("big.log")).toBe(true);
+    view.dispatch({ changes: { from: 0, to: 1 } });
+    expect(app.unsaved.has("big.log")).toBe(false);
+
+    await api.writeNote("big.log", "new\n");
+    await poll();
+    expect(text()).toBe("new\n");
+    expect(whole).toHaveBeenCalledTimes(1);
+    whole.mockRestore();
+    more.mockRestore();
+  });
+
   it("counts new lines while the view stays where the user scrolled, and jumps back on Follow", async () => {
     await openFile("run.log", "a\n");
     await poll();

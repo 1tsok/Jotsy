@@ -2,7 +2,7 @@
 // last saved, and a small triangle where lines were removed. Worked out against the text on
 // disk, so Ctrl+S clears them.
 
-import { Facet, StateEffect, StateField, RangeSet, Text, type Extension, type EditorState } from "@codemirror/state";
+import { Annotation, Facet, StateEffect, StateField, RangeSet, Text, type Extension, type EditorState } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
 import { Chunk } from "@codemirror/merge";
 
@@ -16,6 +16,9 @@ export const savedTextFacet = Facet.define<() => string | null | undefined, () =
 
 /** Works the marks out again: after an edit (shortly), or when the saved text changed. */
 export const refreshChanges = StateEffect.define<null>();
+
+/** Marks lines another app wrote that went into the saved text too: the marks stay right without working them out again. */
+export const alreadySaved = Annotation.define<boolean>();
 
 type Kind = "added" | "changed" | "removed";
 
@@ -109,7 +112,7 @@ const refresher = ViewPlugin.fromClass(
     timer: ReturnType<typeof setTimeout> | undefined;
     constructor(readonly view: EditorView) {}
     update(u: ViewUpdate) {
-      if (!u.docChanged) return;
+      if (!u.transactions.some((tr) => tr.docChanged && !tr.annotation(alreadySaved))) return;
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.view.dispatch({ effects: refreshChanges.of(null) }), 250);
     }

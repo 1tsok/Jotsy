@@ -36,6 +36,10 @@ pub struct FormatInfo {
 }
 
 impl Format {
+    pub fn is_utf8(&self) -> bool {
+        self.encoding == UTF_8
+    }
+
     pub fn info(&self) -> FormatInfo {
         let eol = match self.eol {
             Eol::Lf => "lf",

@@ -29,6 +29,7 @@
 ### Big files
 
 - Searching, typing and scrolling stay quick in files of tens of megabytes.
+- The window no longer freezes while a big file opens. A followed log takes in only its new lines.
 
 ### Language of a file
 
@@ -37,6 +38,10 @@
 ### Finding whole words
 
 - Whole word in the find bar leaves out longer words: frame no longer finds frames.
+
+### Tabs
+
+- The list of all tabs shows up only when the tabs don't fit, not after closing one of a few.
 
 ### What's new
 

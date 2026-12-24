@@ -21,7 +21,7 @@ import {
 } from "./api";
 import { moveBookmarks, saveBookmarks, savedBookmarks, setBookmarks } from "./bookmarks";
 import { setSuggestWhileTyping } from "./codecomplete";
-import { refreshChanges } from "./changemarks";
+import { alreadySaved, refreshChanges } from "./changemarks";
 import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
 import { createState, modeEffects, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
@@ -109,6 +109,8 @@ export function folderHint(abs: string): string {
 }
 /** How often a followed log is checked for new lines. */
 const FOLLOW_POLL_MS = 1000;
+/** A followed file bigger than this is read on from where it ended, not whole. */
+const BIG_FILE = 1_000_000;
 const countLines = (s: string) => s.split("\n").length - (s.endsWith("\n") ? 1 : 0);
 /** Unsaved edits to code files are backed up this long after typing stops, for the next start. */
 const BACKUP_DELAY_MS = 1000;
@@ -332,7 +334,14 @@ class AppStore {
   private failed = new Set<string>();
   /** Code files: their text on disk, as last read or written; null if the file isn't on disk. */
   /** Changing it redraws the file's change marks, which are worked out against it. */
-  private savedText = new WatchedMap<string, string | null>((path) => this.refreshChangeMarks(path));
+  private savedText = new WatchedMap<string, string | null>((path) => {
+    this.sizes.delete(path);
+    if (!this.appending) this.refreshChangeMarks(path);
+  });
+  /** How many bytes on disk `savedText` is, where known: a followed file is read on from there. */
+  private sizes = new Map<string, number>();
+  /** While a followed file's new lines are taken in: both texts get them, so its change marks stay. */
+  private appending = false;
 
   private refreshChangeMarks(path: string) {
     // Later: the saved text can change while an editor is in the middle of an update.
@@ -351,6 +360,7 @@ class AppStore {
   following = new SvelteMap<string, boolean>();
   /** Lines added to a followed file since its view stopped following. */
   newLines = new SvelteMap<string, number>();
+  /** What a file's stamp was when its text here was last read. */
   private stamps = new Map<string, string>();
   /** What each open file's stamp was when its text here was last known to match the disk. */
   private matched = new Map<string, string>();
@@ -588,10 +598,10 @@ class AppStore {
     const kept = new Map((await api.unsavedFiles().catch(() => [])).map((u) => [u.path, u.text]));
     const load = async (path: string) => {
       if (this.docs.has(path)) return true;
-      const disk = await api.readNote(path).catch(() => null);
+      const disk = await this.readForDoc(path).catch(() => null);
       const edits = isCodePath(path) ? kept.get(path) : undefined;
       if (disk === null && edits === undefined) return false;
-      const doc = this.loadDoc(path, disk ?? "");
+      const doc = this.loadDoc(path, disk?.text ?? "", disk?.size);
       if (edits !== undefined) {
         this.backedUp.add(path);
         if (disk === null) this.savedText.set(path, null);
@@ -1723,8 +1733,22 @@ class AppStore {
 
   // ---------- Tabs ----------
 
-  private loadDoc(path: string, text: string): Doc {
-    if (isCodePath(path)) this.savedText.set(path, text);
+  /** Reads a file about to be opened, noting its stamp so it isn't read again until it changes. */
+  private async readForDoc(path: string) {
+    const stamp = await api.fileStamp(path).catch(() => "");
+    const file = await api.readFile(path);
+    if (stamp) {
+      this.stamps.set(path, stamp);
+      this.matched.set(path, stamp);
+    }
+    return file;
+  }
+
+  private loadDoc(path: string, text: string, size?: number): Doc {
+    if (isCodePath(path)) {
+      this.savedText.set(path, text);
+      if (size !== undefined) this.sizes.set(path, size);
+    }
     const ref = { path };
     const doc: Doc = {
       ref,
@@ -1759,7 +1783,10 @@ class AppStore {
    */
   async open(path: string, opts: { line?: number; fromHistory?: boolean; newTab?: boolean } = {}): Promise<boolean> {
     try {
-      if (!this.docs.has(path)) this.loadDoc(path, await api.readNote(path));
+      if (!this.docs.has(path)) {
+        const { text, size } = await this.readForDoc(path);
+        this.loadDoc(path, text, size);
+      }
       if (!this.tabs.includes(path)) {
         const i = this.active ? this.tabs.indexOf(this.active) : -1;
         // A code file with unsaved edits keeps its tab.
@@ -1800,6 +1827,8 @@ class AppStore {
     this.docs.delete(path);
     this.forgetUnsaved(path);
     this.rules.delete(path);
+    this.stamps.delete(path);
+    this.matched.delete(path);
   }
 
   private storeActive() {
@@ -2032,8 +2061,10 @@ class AppStore {
   async openToRight(path: string) {
     try {
       this.storeActive();
-      const text = this.docText(path) ?? (await api.readNote(path));
-      if (!this.docs.has(path)) this.loadDoc(path, text);
+      if (!this.docs.has(path)) {
+        const { text, size } = await this.readForDoc(path);
+        this.loadDoc(path, text, size);
+      }
       if (!this.splitTabs.includes(path)) {
         const i = this.splitPath ? this.splitTabs.indexOf(this.splitPath) : -1;
         const at = this.newTabIndex(this.splitTabs, i);
@@ -2271,14 +2302,34 @@ class AppStore {
     try {
       const stamp = await api.fileStamp(path);
       if (!stamp || stamp === this.stamps.get(path)) return;
-      const disk = await api.readNote(path);
+      const before = this.savedText.get(path);
+      const size = this.sizes.get(path);
+      // A big log: only its new lines.
+      const more = before && size && size > BIG_FILE ? await api.readAppended(path, size, before.slice(-200).replace(/^[\udc00-\udfff]/, "")) : null;
+      const whole = more ? null : await api.readFile(path);
       if (this.unsaved.has(path) || !this.docs.has(path) || !this.following.has(path)) return;
+      // Saved or loaded again meanwhile.
+      if (this.savedText.get(path) !== before) return;
       this.stamps.set(path, stamp);
-      const old = this.savedText.get(path) ?? "";
-      if (disk === old) return;
+      const old = before ?? "";
+      if (more) {
+        if (more.text) {
+          this.appending = true;
+          this.appendDoc(path, more.text);
+          this.savedText.set(path, old + more.text);
+          this.appending = false;
+          if (this.following.get(path)) this.scrollToEnd(path);
+          else this.newLines.set(path, (this.newLines.get(path) ?? 0) + countLines(more.text));
+        }
+        this.sizes.set(path, more.size);
+        return;
+      }
+      const disk = whole!.text;
+      if (disk === old) return void this.sizes.set(path, whole!.size);
       if (disk.startsWith(old)) this.appendDoc(path, disk.slice(old.length));
       else this.loadFromDisk(path, disk);
       this.savedText.set(path, disk);
+      this.sizes.set(path, whole!.size);
       this.markUnsaved(path);
       const added = disk.startsWith(old) ? countLines(disk.slice(old.length)) : 0;
       if (this.following.get(path)) this.scrollToEnd(path);
@@ -2292,7 +2343,7 @@ class AppStore {
   private appendDoc(path: string, text: string) {
     const doc = this.docs.get(path);
     if (!doc) return;
-    const annotations = [syncAnnotation.of(true), Transaction.addToHistory.of(false)];
+    const annotations = [syncAnnotation.of(true), Transaction.addToHistory.of(false), alreadySaved.of(this.appending)];
     const spec = (len: number) => ({ changes: { from: len, insert: text }, annotations });
     if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
     else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
@@ -2356,7 +2407,7 @@ class AppStore {
     if (this.diff && (path === this.diff.a || path === this.diff.b)) this.refreshDiffSoon();
     if (this.active === path) this.countDone(path, doc);
     // Code files wait for Ctrl+S.
-    if (this.savedText.has(path)) return this.markUnsaved(path, doc);
+    if (this.savedText.has(path)) return this.appending ? undefined : this.markUnsaved(path, doc);
     if (!local) return;
     this.saveStatus = "saving";
     clearTimeout(this.timers.get(path));
