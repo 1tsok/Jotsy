@@ -35,7 +35,7 @@ import {
 import { bookmarks } from "./bookmarks";
 import { changeGutter } from "./changemarks";
 import { vscodeKeys } from "./vscodekeys";
-import { minimapExt } from "./minimap";
+import { allowMinimap, minimapExt } from "./minimap";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
@@ -400,6 +400,7 @@ const minimapConf = new Compartment();
 /** Sets whether code files show the minimap; see `refreshMinimap` for files already open. */
 export function setMinimap(on: boolean) {
   showMinimap = on;
+  allowMinimap(on);
 }
 export const refreshMinimap = (state: EditorState): StateEffect<unknown> | null =>
   hasLanguage(state) ? minimapConf.reconfigure(minimapExt(showMinimap)) : null;

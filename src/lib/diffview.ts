@@ -1,7 +1,7 @@
 // Comparing two files in the split view: each editor marks its own side of the differences,
 // and empty space stands in for lines only the other side has, so the two stay line for line.
 
-import { StateEffect, StateField, type Extension, type Text, type Range } from "@codemirror/state";
+import { StateEffect, StateField, type EditorState, type Extension, type Text, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { Chunk } from "@codemirror/merge";
 
@@ -49,15 +49,31 @@ function build(doc: Text, m: SideMarks): DecorationSet {
   return Decoration.set(out, true);
 }
 
-const diffField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(marks, tr) {
-    for (const e of tr.effects) if (e.is(setDiff)) return e.value ? build(tr.state.doc, e.value) : Decoration.none;
+/** This editor's side of the comparison and its marks; null when it isn't compared. */
+export const diffField = StateField.define<{ side: DiffSide; marks: DecorationSet } | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setDiff)) return e.value && { side: e.value.side, marks: build(tr.state.doc, e.value) };
     // Edits keep the marks in place until the comparison is worked out again.
-    return marks.map(tr.changes);
+    return value && tr.docChanged ? { side: value.side, marks: value.marks.map(tr.changes) } : value;
   },
-  provide: (f) => EditorView.decorations.from(f),
+  provide: (f) => EditorView.decorations.from(f, (v) => v?.marks ?? Decoration.none),
 });
+
+/** The marks where they are now, for the minimap: changed lines (1-based), changed text, and the gaps' positions. */
+export function diffParts(state: EditorState) {
+  const value = state.field(diffField, false);
+  if (!value) return null;
+  const lines: number[] = [];
+  const text: { from: number; to: number }[] = [];
+  const gaps: { line: number; before: boolean }[] = [];
+  for (const it = value.marks.iter(); it.value; it.next()) {
+    if (it.value.spec.widget) gaps.push({ line: state.doc.lineAt(it.from).number, before: it.value.spec.side < 0 });
+    else if (it.to > it.from) text.push({ from: it.from, to: it.to });
+    else lines.push(state.doc.lineAt(it.from).number);
+  }
+  return { side: value.side, lines, text, gaps };
+}
 
 const diffTheme = EditorView.baseTheme({
   ".cm-diff-line.cm-diff-a": { backgroundColor: "color-mix(in srgb, var(--hl-red) 55%, transparent)" },
@@ -118,7 +134,5 @@ export function compareDocs(a: Text, b: Text): { a: SideMarks; b: SideMarks; chu
   return { a: ma, b: mb, chunks: chunks.map((c) => ({ fromA: c.fromA, fromB: c.fromB })) };
 }
 
-/** Whether an editor state shows comparison marks. */
-export function hasDiffMarks(state: import("@codemirror/state").EditorState): boolean {
-  return state.field(diffField, false)?.size ? true : false;
-}
+/** Whether an editor state is a side of the comparison on screen, with or without differences. */
+export const hasDiffMarks = (state: EditorState): boolean => !!state.field(diffField, false);

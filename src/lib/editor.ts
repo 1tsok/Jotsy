@@ -24,7 +24,7 @@ import { videoPaste } from "./links";
 import { htmlListPaste } from "./pastehtml";
 import { savedTextFacet } from "./changemarks";
 import { bookmarkedLines, nextBookmark, prevBookmark, setBookmarks, toggleBookmark } from "./bookmarks";
-import { minimapHighlighter } from "./minimap";
+import { minimap, minimapHighlighter } from "./minimap";
 import { autoLanguage, wrapInCodeBlock } from "./codelang";
 import { calloutCompletion } from "./calloutcomplete";
 import { NEW_TABLE } from "./tablemodel";
@@ -1369,6 +1369,7 @@ export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): 
     EditorState.readOnly.of(path.startsWith("disk:")),
     syntaxHighlighting(highlight),
     minimapHighlighter.of(highlight),
+    minimap,
     look,
     placeholder("Start typing…"),
     findKeys,
