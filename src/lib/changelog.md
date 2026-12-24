@@ -10,10 +10,16 @@
 - Bookmarks stay after a restart. Right-click → Bookmarks has all the commands.
 - With the cursor in code, F2 no longer renames the file. It still does in the files tree and in notes.
 
+### Suggestions in code
+
+- From the second letter, a list offers words from the file and, in Python, JavaScript, CSS, HTML, SQL and some others, from the language. Tab or Enter takes one, Esc closes the list.
+- Settings → Editor → Suggestions leaves them to Ctrl+Space only.
+
 ### Same words and brackets in code
 
 - With the cursor in a word, the same words in view are lightly marked. Select a word or an expression, and its like stand out clearly.
 - The closest brackets around the cursor are marked, not only the ones right by it.
+- A bracket without a pair is red.
 
 ### Comparing files
 

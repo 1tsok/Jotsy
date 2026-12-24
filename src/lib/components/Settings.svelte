@@ -251,6 +251,19 @@
         </div>
         <div class="field">
           <div class="text">
+            <span>Suggestions</span>
+            <span class="hint">In code files: words from the file and the language. Tab or Enter takes one, Esc closes the list.</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Suggestions">
+            {#each [{ on: true, label: "While typing" }, { on: false, label: "Ctrl+Space" }] as o}
+              <button role="radio" aria-checked={app.suggest === o.on} class:on={app.suggest === o.on} onclick={() => app.setSuggest(o.on)}>
+                {o.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <div class="text">
             <span>Minimap</span>
             <span class="hint">In code files: the whole file in small on the right, with changes and search results. Click or drag it to scroll.</span>
           </div>

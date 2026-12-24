@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree, LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { bracketsAround } from "./brackets";
+import { bracketsAround, loneBrackets } from "./brackets";
 
 const python = await LanguageDescription.matchFilename(languages, "a.py")!.load();
 
@@ -38,4 +38,20 @@ it("finds nothing outside brackets, in an unclosed one, or right by a bracket", 
 
 it("works in plain text", () => {
   expect(around("log (step o|ne) done", [])).toBe("(step one)");
+});
+
+/** The text with "!" before each bracket without a pair. */
+function lone(text: string) {
+  const state = EditorState.create({ doc: text, extensions: [python as never] });
+  let out = text;
+  for (const pos of loneBrackets(state, 5000)!.reverse()) out = out.slice(0, pos) + "!" + out.slice(pos);
+  return out;
+}
+
+it("finds brackets without a pair", () => {
+  expect(lone("f(a, [1, 2], {3: 4})")).toBe("f(a, [1, 2], {3: 4})");
+  expect(lone("x = load(a\ny = 1")).toBe("x = load!(a\ny = 1");
+  expect(lone("x = a)\ny = (1)")).toBe("x = a!)\ny = (1)");
+  expect(lone("f(a, [b)")).toBe("f(a, ![b)");
+  expect(lone('f("(") # :)')).toBe('f("(") # :)');
 });

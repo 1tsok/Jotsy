@@ -19,6 +19,7 @@ import {
   type DropResult,
 } from "./api";
 import { moveBookmarks, saveBookmarks, savedBookmarks, setBookmarks } from "./bookmarks";
+import { setSuggestWhileTyping } from "./codecomplete";
 import { refreshChanges } from "./changemarks";
 import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
 import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
@@ -170,6 +171,7 @@ const LINE_NUMBERS_KEY = "jotsy.lineNumbers";
 const WRAP_KEY = "jotsy.wrapCode";
 const GUIDES_KEY = "jotsy.indentGuides";
 const MINIMAP_KEY = "jotsy.minimap";
+const SUGGEST_KEY = "jotsy.suggestWhileTyping";
 const UPDATE_MODE_KEY = "jotsy.updates";
 /** The version "Skip this version" was used on: no notice for it until a newer one comes. */
 const SKIP_UPDATE_KEY = "jotsy.skipUpdate";
@@ -275,6 +277,8 @@ class AppStore {
   /** Code files show indent guides (Settings → Editor). */
   indentGuides = $state(loadFlag(GUIDES_KEY, true, setGuidesDefault));
   minimap = $state(loadFlag(MINIMAP_KEY, true, setMinimapDefault));
+  /** Suggestions in code files open while typing, not only on Ctrl+Space (Settings → Editor). */
+  suggest = $state(loadFlag(SUGGEST_KEY, true, setSuggestWhileTyping));
   /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
   trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
   /** How code files end, seen to at the same moments as trimming (Settings → Editor). */
@@ -2544,6 +2548,12 @@ class AppStore {
     localStorage.setItem(MINIMAP_KEY, String(on));
     setMinimapDefault(on);
     this.updateEditors(refreshMinimap);
+  }
+
+  setSuggest(on: boolean) {
+    this.suggest = on;
+    localStorage.setItem(SUGGEST_KEY, String(on));
+    setSuggestWhileTyping(on);
   }
 
   setIndentGuides(on: boolean) {

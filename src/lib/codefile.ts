@@ -34,7 +34,8 @@ import {
 } from "@codemirror/view";
 import { bookmarks } from "./bookmarks";
 import { occurrences } from "./occurrences";
-import { enclosingBrackets } from "./brackets";
+import { checksBrackets, enclosingBrackets, loneBracketMarks } from "./brackets";
+import { codeCompletion } from "./codecomplete";
 import { changeGutter } from "./changemarks";
 import { vscodeKeys } from "./vscodekeys";
 import { allowMinimap, minimapExt } from "./minimap";
@@ -691,6 +692,8 @@ export function codeFile(name: string, text: string): Extension {
     desc ? foldGutter({ markerDOM: foldMarker }) : [],
     bracketMatching(),
     enclosingBrackets,
+    desc && checksBrackets(desc.name) ? loneBracketMarks : [],
+    codeCompletion(desc?.name ?? null),
     closeBrackets(),
     indentOnInput(),
     // Alt+drag selects a column.
