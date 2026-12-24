@@ -1,7 +1,7 @@
 // CodeMirror 6 setup: plain-text editing with Markdown highlighting
 // (no live preview), plus formatting commands used by the context menu.
 
-import { EditorState, EditorSelection, Prec, Annotation, Compartment, Facet, type ChangeSpec, type Extension, type SelectionRange, type Transaction } from "@codemirror/state";
+import { EditorState, EditorSelection, Prec, Annotation, Compartment, Facet, type ChangeSpec, type Extension, type SelectionRange, type Text, type Transaction } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -15,6 +15,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewlineAndI
 import { search, searchKeymap, highlightSelectionMatches, openSearchPanel, searchPanelOpen, selectNextOccurrence } from "@codemirror/search";
 import { mount, unmount } from "svelte";
 import FindPanel from "./components/FindPanel.svelte";
+import { nextHit, previousHit } from "./hits";
 import { HighlightStyle, syntaxHighlighting, syntaxTree, indentUnit } from "@codemirror/language";
 import { markdown, markdownLanguage, insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
@@ -23,14 +24,15 @@ import { liveMarks, INDENT_PX, inInlineCode, CALLOUT_COLORS } from "./livemarks"
 import { videoPaste } from "./links";
 import { htmlListPaste } from "./pastehtml";
 import { savedTextFacet } from "./changemarks";
-import { minimapHighlighter } from "./minimap";
+import { bookmarkedLines, nextBookmark, prevBookmark, setBookmarks, toggleBookmark } from "./bookmarks";
+import { minimap, minimapHighlighter } from "./minimap";
 import { autoLanguage, wrapInCodeBlock } from "./codelang";
 import { calloutCompletion } from "./calloutcomplete";
 import { NEW_TABLE } from "./tablemodel";
 import { setCellKeyCommands } from "./tables";
 import { SHOT_DONE_MARK } from "./notes";
 import { colorDot, dotOf, type HighlightColor } from "./highlights";
-import { codeFile, formatJson, indentSource, isCode } from "./codefile";
+import { codeFile, languageParts, formatJson, indentSource, isCode } from "./codefile";
 import { changeCase, joinLines, removeDuplicateLines, removeEmptyLines, sortLinesAsc, sortLinesDesc } from "./lines";
 import { api, baseName, isMarkdownFile } from "./api";
 import { comboOf, hotkeys, type CommandId } from "./hotkeys.svelte";
@@ -1086,7 +1088,7 @@ const softBreakOutsideMarks = outsideMarks((view) => softBreakInList(view) || in
 /** Runs the one of `commands` whose hotkey was pressed. */
 function runHotkey(commands: Partial<Record<CommandId, (view: EditorView) => boolean>>) {
   return (view: EditorView, e: KeyboardEvent) => {
-    const id = hotkeys.command(comboOf(e));
+    const id = hotkeys.command(comboOf(e), isCode(view.state));
     return (id && commands[id]?.(view)) || false;
   };
 }
@@ -1129,6 +1131,9 @@ const codeKeys = Prec.highest(
         sortLinesDesc,
         removeDuplicateLines,
         removeEmptyLines,
+        toggleBookmark,
+        nextBookmark,
+        prevBookmark,
       }),
     },
   ]),
@@ -1307,12 +1312,14 @@ export interface EditorHooks {
   /** A code file's text as last saved, for its change marks (see changemarks.ts). */
   savedText?: () => string | null | undefined;
   /** `local` is false for text copied in from elsewhere (the other split pane, the file on disk). */
-  onChange: (doc: string, local: boolean) => void;
+  onChange: (doc: Text, local: boolean) => void;
   onCursor: (line: number, col: number) => void;
   /** The indent (or the note/code mode) changed, e.g. picked in the status bar or after a rename. */
   onIndent?: () => void;
   /** Local (non-synced) document transactions, for mirroring into a split pane. */
   onTransactions?: (trs: readonly Transaction[]) => void;
+  /** Bookmarks changed: set or taken off (`local`), or moved by an edit. */
+  onBookmarks?: (lines: number[], local: boolean) => void;
   /** Failures in async editor work, such as saving a pasted image. */
   onError?: (e: unknown) => void;
   /** Images saved for this note after the view moved on to another note. */
@@ -1323,6 +1330,8 @@ export interface EditorHooks {
 
 /** Everything that makes the editor a Markdown note. */
 const noteMode: Extension = [
+  // Whole words only, so double-clicking a space doesn't light up every other space. Code has its own (occurrences.ts).
+  highlightSelectionMatches({ wholeWords: true }),
   // Tab indents by one tab; nested list levels line up with their guides.
   indentUnit.of("\t"),
   EditorState.tabSize.of(4),
@@ -1347,36 +1356,43 @@ const modeFor = (path: string, text: string): Extension =>
   // Notes always wrap; code files as Settings say (codeFile).
   isMarkdownFile(path) ? [noteMode, EditorView.lineWrapping] : [codeFile(baseName(path), text), codeKeys];
 
-/** Switches a state to the mode its file's name calls for. */
-export const modeEffect = (path: string, text: string) => mode.reconfigure(modeFor(path, text));
+/** Switches a state to the mode its file's name, or the language picked for it, calls for. */
+export const modeEffects = (path: string, text: string) => [
+  mode.reconfigure(modeFor(path, text)),
+  ...(isMarkdownFile(path) ? [] : languageParts(baseName(path))),
+];
 
 /** The editor state for a file; `path` decides whether it opens as a note or as code. */
 export function createState(doc: string, hooks: EditorHooks, path = "Note.md"): EditorState {
   const extensions: Extension[] = [
     history(),
     drawSelection(),
-    // Whole words only, so double-clicking a space doesn't light up every other space.
-    highlightSelectionMatches({ wholeWords: true }),
     mode.of(modeFor(path, doc)),
     diffMarks,
     // "Compare with disk" shows the saved text as a tab of its own, which can't be edited.
     EditorState.readOnly.of(path.startsWith("disk:")),
     syntaxHighlighting(highlight),
     minimapHighlighter.of(highlight),
+    minimap,
     look,
     placeholder("Start typing…"),
     findKeys,
     findPanel,
     hooksFacet.of(hooks),
     savedTextFacet.of(hooks.savedText ?? (() => undefined)),
-    keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+    keymap.of([...defaultKeymap, ...historyKeymap, { key: "F3", run: nextHit, shift: previousHit, scope: "editor search-panel", preventDefault: true }, ...searchKeymap, indentWithTab]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {
         const local = u.transactions.filter((tr) => tr.docChanged && !tr.annotation(syncAnnotation));
-        hooks.onChange(u.state.doc.toString(), local.length > 0);
+        hooks.onChange(u.state.doc, local.length > 0);
         if (local.length) hooks.onTransactions?.(local);
       }
       const was = u.startState, now = u.state;
+      const lines = bookmarkedLines(now);
+      if (lines.join() !== bookmarkedLines(was).join()) {
+        const local = u.transactions.some((tr) => tr.effects.some((e) => e.is(setBookmarks)) && !tr.annotation(syncAnnotation));
+        hooks.onBookmarks?.(lines, local);
+      }
       if (
         was.facet(indentUnit) !== now.facet(indentUnit) ||
         was.tabSize !== now.tabSize ||

@@ -2,7 +2,7 @@
 // last saved, and a small triangle where lines were removed. Worked out against the text on
 // disk, so Ctrl+S clears them.
 
-import { Facet, StateEffect, StateField, RangeSet, Text, type Extension, type EditorState } from "@codemirror/state";
+import { Annotation, Facet, StateEffect, StateField, RangeSet, Text, type Extension, type EditorState } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
 import { Chunk } from "@codemirror/merge";
 
@@ -16,6 +16,9 @@ export const savedTextFacet = Facet.define<() => string | null | undefined, () =
 
 /** Works the marks out again: after an edit (shortly), or when the saved text changed. */
 export const refreshChanges = StateEffect.define<null>();
+
+/** Marks lines another app wrote that went into the saved text too: the marks stay right without working them out again. */
+export const alreadySaved = Annotation.define<boolean>();
 
 type Kind = "added" | "changed" | "removed";
 
@@ -47,10 +50,17 @@ function lineCount(doc: Text, from: number, to: number): [first: number, count: 
   return [first, last - first + 1];
 }
 
+/** The last saved text looked at: the same one is compared after every pause in typing. */
+let lastBase: { saved: string; doc: Text } | null = null;
+function baseDoc(saved: string): Text {
+  if (lastBase?.saved !== saved) lastBase = { saved, doc: Text.of(saved.split(/\r?\n/)) };
+  return lastBase!.doc;
+}
+
 /** The marks for `state` against `saved`, line by line. */
 export function changeMarks(saved: string | null, doc: Text): { line: number; kind: Kind }[] {
-  const base = Text.of((saved ?? "").split(/\r?\n/));
   if (saved === null) return doc.length ? Array.from({ length: doc.lines }, (_, i) => ({ line: i + 1, kind: "added" as Kind })) : [];
+  const base = baseDoc(saved);
   const out: { line: number; kind: Kind }[] = [];
   for (const c of Chunk.build(base, doc, { scanLimit: 500, timeout: 200 })) {
     const [, inA] = lineCount(base, c.fromA, c.toA);
@@ -102,7 +112,7 @@ const refresher = ViewPlugin.fromClass(
     timer: ReturnType<typeof setTimeout> | undefined;
     constructor(readonly view: EditorView) {}
     update(u: ViewUpdate) {
-      if (!u.docChanged) return;
+      if (!u.transactions.some((tr) => tr.docChanged && !tr.annotation(alreadySaved))) return;
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.view.dispatch({ effects: refreshChanges.of(null) }), 250);
     }

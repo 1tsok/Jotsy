@@ -37,6 +37,9 @@ const defs = {
   lineNumbers: { label: "Show or hide line numbers in code", key: "Alt+L" },
   wordWrap: { label: "Wrap long lines in code, or not", key: "Alt+Z" },
   goToLine: { label: "Go to line…", key: "Ctrl+G" },
+  toggleBookmark: { label: "Bookmark the line in code, or take it off", key: "Ctrl+F2" },
+  nextBookmark: { label: "Next bookmark in code", key: "F2" },
+  prevBookmark: { label: "Previous bookmark in code", key: "Shift+F2" },
   formatJson: { label: "Format JSON", key: "Alt+Shift+F" },
   minifyJson: { label: "Minify JSON", key: "" },
   upperCase: { label: "UPPERCASE in code", key: "Ctrl+Shift+U" },
@@ -52,6 +55,14 @@ const defs = {
 export type CommandId = keyof typeof defs;
 export const COMMANDS: Record<CommandId, HotkeyCommand> = defs;
 export const COMMAND_IDS = Object.keys(defs) as CommandId[];
+
+/**
+ * These may have the same combination as Rename: with the cursor in code it's the bookmark's,
+ * anywhere else (the files tree, a note) it renames.
+ */
+const CODE_FIRST: readonly CommandId[] = ["toggleBookmark", "nextBookmark", "prevBookmark"];
+const canShare = (a: CommandId, b: CommandId) =>
+  (a === "rename" && CODE_FIRST.includes(b)) || (b === "rename" && CODE_FIRST.includes(a));
 
 const STORAGE_KEY = "jotsy.hotkeys";
 
@@ -137,9 +148,11 @@ class Hotkeys {
     return this.key(id) !== COMMANDS[id].key;
   }
 
-  /** The command a combination runs. */
-  command(combo: string | null): CommandId | null {
-    return (combo && COMMAND_IDS.find((id) => this.key(id) === combo)) || null;
+  /** The command a combination runs; `inCode`: with the cursor in a code file. */
+  command(combo: string | null, inCode = false): CommandId | null {
+    if (!combo) return null;
+    const ids = COMMAND_IDS.filter((id) => this.key(id) === combo);
+    return (inCode && ids[0] === "rename" && ids.find((id) => CODE_FIRST.includes(id))) || ids[0] || null;
   }
 
   /**
@@ -153,8 +166,8 @@ class Hotkeys {
   /** Gives the command a combination, or says why it can't have it. */
   assign(id: CommandId, combo: string): string | null {
     if (RESERVED[combo]) return `${combo} is reserved for ${RESERVED[combo]}.`;
-    const owner = this.command(combo);
-    if (owner && owner !== id) return `${combo} is already used by “${COMMANDS[owner].label}”.`;
+    const owner = COMMAND_IDS.find((other) => other !== id && this.key(other) === combo && !canShare(id, other));
+    if (owner) return `${combo} is already used by “${COMMANDS[owner].label}”.`;
     this.set(id, combo);
     return null;
   }

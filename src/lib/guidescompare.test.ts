@@ -5,10 +5,11 @@ import { EditorView } from "@codemirror/view";
 import { Text } from "@codemirror/state";
 import { api } from "./api";
 import { app, isDiskCopy } from "./app.svelte";
-import { compareDocs } from "./diffview";
+import { compareDocs, diffParts } from "./diffview";
 
 Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 Range.prototype.getBoundingClientRect = () => new DOMRect();
+HTMLCanvasElement.prototype.getContext = (() => null) as unknown as HTMLCanvasElement["getContext"];
 
 let view: EditorView;
 
@@ -90,6 +91,27 @@ describe("compare", () => {
     expect(app.diffShown).toBe(false);
     expect(marked(view, "a") + marked(split!, "b")).toBe(0);
     expect(app.splitPath).toBe("two.py");
+  });
+
+  it("shows the differences on a minimap, in plain text only while comparing", async () => {
+    await openFile("one.txt", "a\nb\nc\n");
+    await openFile("two.txt", "a\nx\nc\nd\n");
+    const map = (v: EditorView) => !!v.dom.querySelector(".cm-minimap") && v.dom.classList.contains("cm-has-minimap");
+    expect(map(view)).toBe(false);
+    const comparing = app.compareWith("one.txt");
+    await vi.waitFor(() => expect(app.modal?.kind).toBe("pick"));
+    app.closeModal("two.txt");
+    await comparing;
+    showSplit();
+    await vi.waitFor(() => expect(app.diffChunks.length).toBe(2));
+    expect([map(view), map(split!)]).toEqual([true, true]);
+    expect(diffParts(view.state)).toMatchObject({ side: "a", lines: [2], gaps: [{ line: 4, before: false }] });
+    expect(diffParts(split!.state)).toMatchObject({ side: "b", lines: [2, 4], gaps: [] });
+    // Marks move with an edit at once.
+    view.dispatch({ changes: { from: 0, insert: "new\n" } });
+    expect(diffParts(view.state)?.lines).toEqual([3]);
+    app.endDiff();
+    expect([map(view), map(split!)]).toEqual([false, false]);
   });
 
   it("compares unsaved edits with the read-only text on disk", async () => {

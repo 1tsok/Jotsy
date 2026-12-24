@@ -1,22 +1,21 @@
 <script lang="ts">
   // Find / replace bar at the top of the editor.
   // CodeMirror owns the search state; this component only reads and sets it.
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { EditorView, ViewUpdate } from "@codemirror/view";
   import { runScopeHandlers } from "@codemirror/view";
   import {
     SearchQuery,
     getSearchQuery,
     setSearchQuery,
-    findNext,
-    findPrevious,
     selectMatches,
     replaceNext,
     replaceAll,
     closeSearchPanel,
   } from "@codemirror/search";
-  import { Search, ArrowUp, ArrowDown, SquareDashedText, X, CaseSensitive, Regex, Replace, ReplaceAll } from "@lucide/svelte";
+  import { Search, ArrowUp, ArrowDown, SquareDashedText, X, CaseSensitive, WholeWord, Regex, Replace, ReplaceAll } from "@lucide/svelte";
   import { hotkeys } from "$lib/hotkeys.svelte";
+  import { collectHits, nextHit, previousHit, type Hit } from "$lib/hits";
 
   let { view, replaceMode = false }: { view: EditorView; replaceMode?: boolean } = $props();
 
@@ -25,10 +24,13 @@
   let search = $state(start.search);
   let replace = $state(start.replace);
   let caseSensitive = $state(start.caseSensitive);
+  let wholeWord = $state(start.wholeWord);
   let regexp = $state(start.regexp);
   let showReplace = $state(untrack(() => replaceMode));
   let total = $state(0);
   let current = $state(0);
+  /** Still counting: a big file takes a moment. */
+  let counting = $state(false);
   let invalid = $state(false);
   let replaceInput = $state<HTMLInputElement | null>(null);
   let findInput = $state<HTMLInputElement | null>(null);
@@ -36,24 +38,38 @@
   const LIMIT = 1000;
 
   function commit() {
-    const q = new SearchQuery({ search, replace, caseSensitive, regexp, literal: !regexp });
+    const q = new SearchQuery({ search, replace, caseSensitive, wholeWord, regexp, literal: !regexp });
     if (!q.eq(getSearchQuery(view.state))) view.dispatch({ effects: setSearchQuery.of(q) });
     count();
   }
 
+  let hits: Hit[] = [];
+  let stop = () => {};
+  onDestroy(() => stop());
+
   /** Counts matches and finds which one the selection sits on. */
   function count() {
+    stop();
     const q = getSearchQuery(view.state);
     invalid = !!q.search && !q.valid;
-    total = 0;
-    current = 0;
-    if (!q.search || !q.valid) return;
-    const sel = view.state.selection.main;
-    const cursor = q.getCursor(view.state);
-    for (let r = cursor.next(); !r.done && total < LIMIT; r = cursor.next()) {
-      total++;
-      if (r.value.from === sel.from && r.value.to === sel.to) current = total;
+    counting = false;
+    if (!q.search || !q.valid) {
+      hits = [];
+      total = current = 0;
+      return;
     }
+    stop = collectHits(view.state, q, LIMIT, (found, complete) => {
+      hits = found;
+      total = found.length;
+      counting = !complete;
+      locate();
+    });
+  }
+
+  /** Which match the selection sits on. */
+  function locate() {
+    const sel = view.state.selection.main;
+    current = hits.findIndex((h) => h.from === sel.from && h.to === sel.to) + 1;
   }
 
   /** Called by the panel on every editor update. */
@@ -63,9 +79,11 @@
       search = q.search;
       replace = q.replace;
       caseSensitive = q.caseSensitive;
+      wholeWord = q.wholeWord;
       regexp = q.regexp;
     }
-    if (u.docChanged || u.selectionSet || !q.eq(getSearchQuery(u.startState))) count();
+    if (u.docChanged || !q.eq(getSearchQuery(u.startState))) count();
+    else if (u.selectionSet) locate();
   }
 
   /** Focuses the find field with its text selected, ready to type over. */
@@ -85,7 +103,7 @@
     if (e.key === "Enter") {
       e.preventDefault();
       if (e.altKey) selectMatches(view);
-      else (e.shiftKey ? findPrevious : findNext)(view);
+      else (e.shiftKey ? previousHit : nextHit)(view);
     } else if (e.key === "Escape") {
       e.preventDefault();
       closeSearchPanel(view);
@@ -102,13 +120,13 @@
   }
 
   const counter = $derived(
-    !search ? "" : invalid ? "Invalid" : total === 0 ? "No results" : `${current || "–"} / ${total >= LIMIT ? `${LIMIT}+` : total}`,
+    !search ? "" : invalid ? "Invalid" : total === 0 ? (counting ? "Searching…" : "No results") : `${current || "–"} / ${total >= LIMIT || counting ? `${total}+` : total}`,
   );
 </script>
 
 <div class="find">
   <div class="row">
-    <label class="field" class:empty={!!search && total === 0}>
+    <label class="field" class:empty={!!search && total === 0 && !counting}>
       <Search size={16} strokeWidth={1.75} />
       <input
         bind:this={findInput}
@@ -132,6 +150,15 @@
       </button>
       <button
         class="toggle"
+        class:on={wholeWord}
+        title="Whole word"
+        aria-pressed={wholeWord}
+        onclick={() => ((wholeWord = !wholeWord), commit())}
+      >
+        <WholeWord size={16} strokeWidth={1.75} />
+      </button>
+      <button
+        class="toggle"
         class:on={regexp}
         title="Regular expression"
         aria-pressed={regexp}
@@ -140,10 +167,10 @@
         <Regex size={16} strokeWidth={1.75} />
       </button>
     </label>
-    <button class="icon" title="Previous (Shift+Enter)" disabled={!total} onclick={() => findPrevious(view)}>
+    <button class="icon" title="Previous (Shift+Enter)" disabled={!total} onclick={() => previousHit(view)}>
       <ArrowUp size={16} strokeWidth={1.75} />
     </button>
-    <button class="icon" title="Next (Enter)" disabled={!total} onclick={() => findNext(view)}>
+    <button class="icon" title="Next (Enter)" disabled={!total} onclick={() => nextHit(view)}>
       <ArrowDown size={16} strokeWidth={1.75} />
     </button>
     <button class="icon" title="Select all matches (Alt+Enter)" disabled={!total} onclick={() => selectMatches(view)}>

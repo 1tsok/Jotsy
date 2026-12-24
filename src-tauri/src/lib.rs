@@ -52,6 +52,8 @@ pub fn run() {
             vault::vault_info,
             vault::list_tree,
             vault::read_note,
+            vault::read_more,
+            vault::read_appended,
             vault::write_note,
             vault::file_format,
             vault::set_file_format,

@@ -2,7 +2,7 @@
 
 import { tick } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { EditorState, Transaction, type StateEffect } from "@codemirror/state";
+import { EditorState, Transaction, type StateEffect, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
 import {
@@ -11,6 +11,7 @@ import {
   displayName,
   isMarkdownFile,
   baseName,
+  fileKind,
   isExternal,
   isTauri,
   copyText,
@@ -18,15 +19,19 @@ import {
   type SearchHit,
   type DropResult,
 } from "./api";
-import { refreshChanges } from "./changemarks";
+import { moveBookmarks, saveBookmarks, savedBookmarks, setBookmarks } from "./bookmarks";
+import { setSuggestWhileTyping } from "./codecomplete";
+import { alreadySaved, refreshChanges } from "./changemarks";
 import { compareDocs, hasDiffMarks, setDiff, type DiffChunk } from "./diffview";
-import { createState, modeEffect, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
+import { createState, modeEffects, imageLinksSpec, insertImageLinks, syncAnnotation, type ShotRange } from "./editor";
 import { progress } from "./notes";
 import { syncFocus, setCalloutMenu } from "./livemarks";
 import { loadAttachments } from "./attachments";
-import { setLanguagePicker } from "./codelang";
+import { fileLanguageOptions, setLanguagePicker } from "./codelang";
+import { chooseLanguage, choiceScope } from "./langchoice";
 import type { ContextMenuState, PickOption } from "./menu";
 import { calloutTypeMenu } from "./menus";
+import { markNotesRead, notesSince, unreadNotes, VERSIONS, type VersionNotes } from "./whatsnew";
 import { isUpdateMode, type UpdateHandle, type UpdateMode } from "./updates";
 import { DEFAULT_ACCENT } from "./accents";
 import {
@@ -104,6 +109,8 @@ export function folderHint(abs: string): string {
 }
 /** How often a followed log is checked for new lines. */
 const FOLLOW_POLL_MS = 1000;
+/** A followed file bigger than this is read on from where it ended, not whole. */
+const BIG_FILE = 1_000_000;
 const countLines = (s: string) => s.split("\n").length - (s.endsWith("\n") ? 1 : 0);
 /** Unsaved edits to code files are backed up this long after typing stops, for the next start. */
 const BACKUP_DELAY_MS = 1000;
@@ -168,6 +175,7 @@ const LINE_NUMBERS_KEY = "jotsy.lineNumbers";
 const WRAP_KEY = "jotsy.wrapCode";
 const GUIDES_KEY = "jotsy.indentGuides";
 const MINIMAP_KEY = "jotsy.minimap";
+const SUGGEST_KEY = "jotsy.suggestWhileTyping";
 const UPDATE_MODE_KEY = "jotsy.updates";
 /** The version "Skip this version" was used on: no notice for it until a newer one comes. */
 const SKIP_UPDATE_KEY = "jotsy.skipUpdate";
@@ -273,6 +281,8 @@ class AppStore {
   /** Code files show indent guides (Settings → Editor). */
   indentGuides = $state(loadFlag(GUIDES_KEY, true, setGuidesDefault));
   minimap = $state(loadFlag(MINIMAP_KEY, true, setMinimapDefault));
+  /** Suggestions in code files open while typing, not only on Ctrl+Space (Settings → Editor). */
+  suggest = $state(loadFlag(SUGGEST_KEY, true, setSuggestWhileTyping));
   /** Trim trailing whitespace in code files on Ctrl+S and when leaving them (Settings → Editor). */
   trimOnSave = $state(localStorage.getItem(TRIM_KEY) === "true");
   /** How code files end, seen to at the same moments as trimming (Settings → Editor). */
@@ -293,6 +303,10 @@ class AppStore {
   unusedImages = $state(0);
   settingsOpen = $state(false);
   aboutOpen = $state(false);
+  /** Versions installed since the user last read What's new; the sidebar offers them. */
+  unread = $state<VersionNotes[]>([]);
+  /** What the open What's new dialog shows; null when it's closed. */
+  whatsNew = $state<VersionNotes[] | null>(null);
   ctx = $state<ContextMenuState | null>(null);
   modal = $state<Modal | null>(null);
   theme = $state<Theme>((localStorage.getItem("jotsy.theme") as Theme) || "system");
@@ -320,7 +334,14 @@ class AppStore {
   private failed = new Set<string>();
   /** Code files: their text on disk, as last read or written; null if the file isn't on disk. */
   /** Changing it redraws the file's change marks, which are worked out against it. */
-  private savedText = new WatchedMap<string, string | null>((path) => this.refreshChangeMarks(path));
+  private savedText = new WatchedMap<string, string | null>((path) => {
+    this.sizes.delete(path);
+    if (!this.appending) this.refreshChangeMarks(path);
+  });
+  /** How many bytes on disk `savedText` is, where known: a followed file is read on from there. */
+  private sizes = new Map<string, number>();
+  /** While a followed file's new lines are taken in: both texts get them, so its change marks stay. */
+  private appending = false;
 
   private refreshChangeMarks(path: string) {
     // Later: the saved text can change while an editor is in the middle of an update.
@@ -339,7 +360,10 @@ class AppStore {
   following = new SvelteMap<string, boolean>();
   /** Lines added to a followed file since its view stopped following. */
   newLines = new SvelteMap<string, number>();
+  /** What a file's stamp was when its text here was last read. */
   private stamps = new Map<string, string>();
+  /** What each open file's stamp was when its text here was last known to match the disk. */
+  private matched = new Map<string, string>();
   /** .log files the user stopped following: not followed again on their own. */
   private unfollowed = new Set<string>();
   private polling = false;
@@ -391,6 +415,8 @@ class AppStore {
     await this.openLaunched();
     void api.keepOutside([...this.tabs, ...this.splitTabs].filter(isExternal)).catch(() => {});
     this.keepsSession = true;
+    // The session is written after this, so a first start has none yet.
+    this.unread = unreadNotes(__APP_VERSION__, localStorage.getItem(SESSION_KEY) !== null);
     // Only the main window looks for updates: at start, then every few hours.
     void this.checkForUpdate();
     setInterval(() => void this.checkForUpdate(), UPDATE_CHECK_MS);
@@ -484,6 +510,15 @@ class AppStore {
     this.updateStep = "found";
   }
 
+  /** Opens What's new: the unread versions, or the running one again. */
+  openWhatsNew() {
+    this.aboutOpen = false;
+    const current = VERSIONS.filter((v) => v.version === __APP_VERSION__);
+    this.whatsNew = this.unread.length ? this.unread : current;
+    this.unread = [];
+    markNotesRead(__APP_VERSION__);
+  }
+
   setUpdateMode(mode: UpdateMode) {
     this.updateMode = mode;
     localStorage.setItem(UPDATE_MODE_KEY, mode);
@@ -563,16 +598,18 @@ class AppStore {
     const kept = new Map((await api.unsavedFiles().catch(() => [])).map((u) => [u.path, u.text]));
     const load = async (path: string) => {
       if (this.docs.has(path)) return true;
-      const disk = await api.readNote(path).catch(() => null);
+      const disk = await this.readForDoc(path).catch(() => null);
       const edits = isCodePath(path) ? kept.get(path) : undefined;
       if (disk === null && edits === undefined) return false;
-      const doc = this.loadDoc(path, disk ?? "");
+      const doc = this.loadDoc(path, disk?.text ?? "", disk?.size);
       if (edits !== undefined) {
         this.backedUp.add(path);
         if (disk === null) this.savedText.set(path, null);
         // Not undoable: undo can't go back past the start.
         doc.state = doc.state.update({ changes: { from: 0, to: doc.state.doc.length, insert: edits }, annotations: Transaction.addToHistory.of(false) }).state;
         this.markUnsaved(path, edits);
+        // Again, now for the lines the file on disk doesn't have.
+        this.restoreBookmarks(doc);
       }
       const at = Math.min(Math.max(cursors[path] ?? 0, 0), doc.state.doc.length);
       doc.state = doc.state.update({ selection: { anchor: at } }).state;
@@ -765,6 +802,7 @@ class AppStore {
   /** Re-keys tabs, documents, history and folder state after a rename or move. */
   private remapPaths(from: string, to: string) {
     const map = (p: string) => (p === from ? to : p.startsWith(from + "/") ? to + p.slice(from.length) : p);
+    moveBookmarks(map);
     for (const [k, doc] of [...this.docs]) {
       const nk = map(k);
       if (nk !== k) {
@@ -1329,15 +1367,51 @@ class AppStore {
 
   /** Puts every editor state of a file renamed `from` → `path` into the mode its new name calls for. */
   private applyMode(from: string, path: string) {
-    const doc = this.docs.get(path);
-    if (!doc || isMarkdownFile(from) === isMarkdownFile(path)) return;
-    const spec = { effects: modeEffect(path, this.docText(path) ?? "") };
-    if (this.active === path && this.view) this.view.dispatch(spec);
-    else doc.state = doc.state.update(spec).state;
-    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec);
-    const kept = this.splitStates.get(path);
-    if (kept) this.splitStates.set(path, kept.update(spec).state);
+    if (!this.docs.has(path) || isMarkdownFile(from) === isMarkdownFile(path)) return;
+    this.resetMode(path);
     this.syncKind(path);
+  }
+
+  private resetMode(path: string) {
+    const doc = this.docs.get(path);
+    const spec = (st: EditorState) => ({ effects: modeEffects(path, st.doc.toString()) });
+    if (this.active === path && this.view) this.view.dispatch(spec(this.view.state));
+    else if (doc) doc.state = doc.state.update(spec(doc.state)).state;
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec(this.splitView.state));
+    const kept = this.splitStates.get(path);
+    if (kept) this.splitStates.set(path, kept.update(spec(kept)).state);
+  }
+
+  /** Goes up when a language is picked, so what shows a file's language is worked out again. */
+  private languageChoice = $state(0);
+  /** The file's language for the status bar. */
+  languageName(path: string): string {
+    void this.languageChoice;
+    return fileKind(path);
+  }
+
+  /**
+   * The active file's language, by name, "text" for plain text or null for the file name's own.
+   * It goes for every file with that extension, now and later.
+   */
+  setFileLanguage(language: string | null) {
+    if (!this.active || !isCodePath(this.active)) return;
+    const name = baseName(this.active);
+    chooseLanguage(name, language);
+    this.languageChoice++;
+    const scope = choiceScope(name);
+    for (const path of new Set([...this.docs.keys(), ...this.splitStates.keys(), ...(this.splitPath ? [this.splitPath] : [])]))
+      if (isCodePath(path) && choiceScope(baseName(path)) === scope) this.resetMode(path);
+    this.view?.focus();
+  }
+
+  async pickFileLanguage() {
+    const path = this.active;
+    if (!path) return;
+    const options = fileLanguageOptions(baseName(path));
+    const language = await this.pick({ title: "File language", placeholder: "Search languages", options });
+    if (language && this.active === path) this.setFileLanguage(language);
+    this.view?.focus();
   }
 
   /** After a rename between note and code: a note saves itself, code waits for Ctrl+S. */
@@ -1378,6 +1452,7 @@ class AppStore {
   /** Shows notes dropped on the window or opened from Explorer, each in its own tab; the last one ends up active. */
   async openDropped({ paths, error }: DropResult) {
     this.menuOpen = this.settingsOpen = this.aboutOpen = false;
+    this.whatsNew = null;
     this.ctx = null;
     if (paths.length) await this.refreshTree();
     for (const path of paths) {
@@ -1607,9 +1682,11 @@ class AppStore {
   }
 
   /** Brings a code file's unsaved mark, and its backup, up to date with its text. */
-  private markUnsaved(path: string, text: string | null = this.docText(path)) {
-    if (!this.savedText.has(path)) return;
-    if (text !== null && text !== this.savedText.get(path)) {
+  private markUnsaved(path: string, doc: Text | string | null = this.docText(path)) {
+    const saved = this.savedText.get(path);
+    if (saved === undefined) return;
+    // The length first: usually it tells, without making a string of the whole file on every key.
+    if (doc !== null && (doc.length !== saved?.length || doc.toString() !== saved)) {
       this.unsaved.add(path);
       this.backupSoon(path);
     } else {
@@ -1656,8 +1733,22 @@ class AppStore {
 
   // ---------- Tabs ----------
 
-  private loadDoc(path: string, text: string): Doc {
-    if (isCodePath(path)) this.savedText.set(path, text);
+  /** Reads a file about to be opened, noting its stamp so it isn't read again until it changes. */
+  private async readForDoc(path: string) {
+    const stamp = await api.fileStamp(path).catch(() => "");
+    const file = await api.readFile(path);
+    if (stamp) {
+      this.stamps.set(path, stamp);
+      this.matched.set(path, stamp);
+    }
+    return file;
+  }
+
+  private loadDoc(path: string, text: string, size?: number): Doc {
+    if (isCodePath(path)) {
+      this.savedText.set(path, text);
+      if (size !== undefined) this.sizes.set(path, size);
+    }
     const ref = { path };
     const doc: Doc = {
       ref,
@@ -1674,12 +1765,14 @@ class AppStore {
           this.indentRuled = indentSource(this.view.state) === "editorconfig";
         },
         onTransactions: (trs) => this.mirror(ref.path, trs, "main"),
+        onBookmarks: (lines, local) => this.bookmarked(ref.path, lines, local, "main"),
         onError: (e) => this.fail(e),
         beforeImages: () => this.readyForImages(ref.path),
         onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
       }, path),
     };
     this.docs.set(path, doc);
+    this.restoreBookmarks(doc);
     void this.loadRules(path);
     return doc;
   }
@@ -1690,7 +1783,10 @@ class AppStore {
    */
   async open(path: string, opts: { line?: number; fromHistory?: boolean; newTab?: boolean } = {}): Promise<boolean> {
     try {
-      if (!this.docs.has(path)) this.loadDoc(path, await api.readNote(path));
+      if (!this.docs.has(path)) {
+        const { text, size } = await this.readForDoc(path);
+        this.loadDoc(path, text, size);
+      }
       if (!this.tabs.includes(path)) {
         const i = this.active ? this.tabs.indexOf(this.active) : -1;
         // A code file with unsaved edits keeps its tab.
@@ -1731,6 +1827,8 @@ class AppStore {
     this.docs.delete(path);
     this.forgetUnsaved(path);
     this.rules.delete(path);
+    this.stamps.delete(path);
+    this.matched.delete(path);
   }
 
   private storeActive() {
@@ -1753,7 +1851,7 @@ class AppStore {
     this.active = path;
     this.selectInTree(path);
     const st = this.docs.get(path)!.state;
-    this.done = progress(st.doc.toString());
+    this.countDone(path, st.doc);
     const head = st.selection.main.head;
     const line = st.doc.lineAt(head);
     this.cursor = { line: line.number, col: head - line.from + 1 };
@@ -1963,8 +2061,10 @@ class AppStore {
   async openToRight(path: string) {
     try {
       this.storeActive();
-      const text = this.docText(path) ?? (await api.readNote(path));
-      if (!this.docs.has(path)) this.loadDoc(path, text);
+      if (!this.docs.has(path)) {
+        const { text, size } = await this.readForDoc(path);
+        this.loadDoc(path, text, size);
+      }
       if (!this.splitTabs.includes(path)) {
         const i = this.splitPath ? this.splitTabs.indexOf(this.splitPath) : -1;
         const at = this.newTabIndex(this.splitTabs, i);
@@ -2032,12 +2132,38 @@ class AppStore {
       onChange: (t, local) => this.changed(ref.path, t, local),
       onCursor: () => {},
       onTransactions: (trs) => this.mirror(ref.path, trs, "split"),
+      onBookmarks: (lines, local) => this.bookmarked(ref.path, lines, local, "split"),
       onError: (e) => this.fail(e),
       beforeImages: () => this.readyForImages(ref.path),
       onLateImages: (names, pos) => this.linkLateImages(ref.path, names, pos),
     }, path);
     const effect = ruleIndent(st, this.rules.get(path)?.indent ?? null);
-    return effect ? st.update({ effects: effect }).state : st;
+    const effects: StateEffect<unknown>[] = [setBookmarks.of(savedBookmarks(path))];
+    if (effect) effects.push(effect);
+    return st.update({ effects }).state;
+  }
+
+  // ---------- Bookmarks ----------
+
+  private restoreBookmarks(doc: Doc) {
+    const lines = savedBookmarks(doc.ref.path);
+    if (lines.length) doc.state = doc.state.update({ effects: setBookmarks.of(lines) }).state;
+  }
+
+  /** Keeps a file's bookmarks, and shows ones just set (`local`) in the other pane with the same file. */
+  private bookmarked(path: string, lines: number[], local: boolean, from: "main" | "split") {
+    if (!isDiskCopy(path)) saveBookmarks(path, lines);
+    if (!local) return;
+    const spec = { effects: setBookmarks.of(lines), annotations: syncAnnotation.of(true) };
+    if (from === "split") {
+      const doc = this.docs.get(path);
+      if (this.active === path && this.view) this.view.dispatch(spec);
+      else if (doc) doc.state = doc.state.update(spec).state;
+      return;
+    }
+    if (this.splitPath === path && this.splitView) this.splitView.dispatch(spec);
+    const kept = this.splitStates.get(path);
+    if (kept) this.splitStates.set(path, kept.update(spec).state);
   }
 
   /** Closes the split pane; one at a time, as each may ask about unsaved edits. */
@@ -2176,14 +2302,34 @@ class AppStore {
     try {
       const stamp = await api.fileStamp(path);
       if (!stamp || stamp === this.stamps.get(path)) return;
-      const disk = await api.readNote(path);
+      const before = this.savedText.get(path);
+      const size = this.sizes.get(path);
+      // A big log: only its new lines.
+      const more = before && size && size > BIG_FILE ? await api.readAppended(path, size, before.slice(-200).replace(/^[\udc00-\udfff]/, "")) : null;
+      const whole = more ? null : await api.readFile(path);
       if (this.unsaved.has(path) || !this.docs.has(path) || !this.following.has(path)) return;
+      // Saved or loaded again meanwhile.
+      if (this.savedText.get(path) !== before) return;
       this.stamps.set(path, stamp);
-      const old = this.savedText.get(path) ?? "";
-      if (disk === old) return;
+      const old = before ?? "";
+      if (more) {
+        if (more.text) {
+          this.appending = true;
+          this.appendDoc(path, more.text);
+          this.savedText.set(path, old + more.text);
+          this.appending = false;
+          if (this.following.get(path)) this.scrollToEnd(path);
+          else this.newLines.set(path, (this.newLines.get(path) ?? 0) + countLines(more.text));
+        }
+        this.sizes.set(path, more.size);
+        return;
+      }
+      const disk = whole!.text;
+      if (disk === old) return void this.sizes.set(path, whole!.size);
       if (disk.startsWith(old)) this.appendDoc(path, disk.slice(old.length));
       else this.loadFromDisk(path, disk);
       this.savedText.set(path, disk);
+      this.sizes.set(path, whole!.size);
       this.markUnsaved(path);
       const added = disk.startsWith(old) ? countLines(disk.slice(old.length)) : 0;
       if (this.following.get(path)) this.scrollToEnd(path);
@@ -2197,7 +2343,7 @@ class AppStore {
   private appendDoc(path: string, text: string) {
     const doc = this.docs.get(path);
     if (!doc) return;
-    const annotations = [syncAnnotation.of(true), Transaction.addToHistory.of(false)];
+    const annotations = [syncAnnotation.of(true), Transaction.addToHistory.of(false), alreadySaved.of(this.appending)];
     const spec = (len: number) => ({ changes: { from: len, insert: text }, annotations });
     if (this.active === path && this.view) this.view.dispatch(spec(this.view.state.doc.length));
     else doc.state = doc.state.update(spec(doc.state.doc.length)).state;
@@ -2212,11 +2358,17 @@ class AppStore {
     for (const path of [...this.docs.keys()]) {
       if (busy(path) || isDiskCopy(path)) continue;
       try {
+        // Read only if it changed: a big file takes a while.
+        const stamp = await api.fileStamp(path);
+        if (stamp && stamp === this.matched.get(path)) continue;
+        this.matched.delete(path);
         const disk = await api.readNote(path);
         // The user may have typed, or a save may have started, while the file was read.
         if (busy(path) || !this.docs.has(path)) continue;
         if (this.savedText.has(path)) await this.changedOnDisk(path, disk);
         else if (disk !== this.docText(path)) this.replaceDoc(path, disk);
+        // Not when the user has yet to say which version to keep.
+        if (stamp && disk === (this.savedText.has(path) ? this.savedText.get(path) : this.docText(path))) this.matched.set(path, stamp);
       } catch {
         // The file may have been moved or deleted; leave the open copy alone.
       }
@@ -2251,15 +2403,20 @@ class AppStore {
   // ---------- Saving ----------
 
   /** `local` is false for text copied in (from the other split pane or from disk): nothing to save. */
-  private changed(path: string, doc: string, local: boolean) {
+  private changed(path: string, doc: Text | string, local: boolean) {
     if (this.diff && (path === this.diff.a || path === this.diff.b)) this.refreshDiffSoon();
-    if (this.active === path) this.done = progress(doc);
+    if (this.active === path) this.countDone(path, doc);
     // Code files wait for Ctrl+S.
-    if (this.savedText.has(path)) return this.markUnsaved(path, doc);
+    if (this.savedText.has(path)) return this.appending ? undefined : this.markUnsaved(path, doc);
     if (!local) return;
     this.saveStatus = "saving";
     clearTimeout(this.timers.get(path));
-    this.timers.set(path, setTimeout(() => this.save(path, doc), SAVE_DELAY_MS));
+    this.timers.set(path, setTimeout(() => this.save(path, doc.toString()), SAVE_DELAY_MS));
+  }
+
+  /** Lines marked done are counted, and shown, only in notes. */
+  private countDone(path: string, doc: Text | string) {
+    if (!isCodePath(path)) this.done = progress(doc.toString());
   }
 
   private async save(path: string, doc: string) {
@@ -2309,7 +2466,7 @@ class AppStore {
     const doc = this.docs.get(path);
     if (doc) {
       doc.state = doc.state.update(imageLinksSpec(doc.state, names, pos)).state;
-      this.changed(path, doc.state.doc.toString(), true);
+      this.changed(path, doc.state.doc, true);
       return;
     }
     // The note's tab was closed or replaced meanwhile; it was saved then, so link it on disk.
@@ -2495,6 +2652,12 @@ class AppStore {
     localStorage.setItem(MINIMAP_KEY, String(on));
     setMinimapDefault(on);
     this.updateEditors(refreshMinimap);
+  }
+
+  setSuggest(on: boolean) {
+    this.suggest = on;
+    localStorage.setItem(SUGGEST_KEY, String(on));
+    setSuggestWhileTyping(on);
   }
 
   setIndentGuides(on: boolean) {

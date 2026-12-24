@@ -32,15 +32,20 @@ import {
   rectangularSelection,
   type BlockInfo,
 } from "@codemirror/view";
+import { bookmarks } from "./bookmarks";
+import { occurrences } from "./occurrences";
+import { checksBrackets, enclosingBrackets, loneBracketMarks } from "./brackets";
+import { codeCompletion } from "./codecomplete";
 import { changeGutter } from "./changemarks";
 import { vscodeKeys } from "./vscodekeys";
-import { minimapExt } from "./minimap";
+import { allowMinimap, minimapExt } from "./minimap";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { invertedEffects } from "@codemirror/commands";
 import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import { indentationMarkers } from "@replit/codemirror-indentation-markers";
 import { fileLanguage } from "./codelang";
+import { chosenLanguage } from "./langchoice";
 
 const codeFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
 
@@ -50,7 +55,7 @@ export const isCode = (state: EditorState) => state.facet(codeFacet);
 const languageFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
 
 /** A file in a language Jotsy knows; .txt, .log etc. are plain text, without line numbers and the minimap. */
-const hasLanguage = (state: EditorState) => state.facet(languageFacet);
+export const hasLanguage = (state: EditorState) => state.facet(languageFacet);
 
 // ---------- Indentation ----------
 
@@ -399,6 +404,7 @@ const minimapConf = new Compartment();
 /** Sets whether code files show the minimap; see `refreshMinimap` for files already open. */
 export function setMinimap(on: boolean) {
   showMinimap = on;
+  allowMinimap(on);
 }
 export const refreshMinimap = (state: EditorState): StateEffect<unknown> | null =>
   hasLanguage(state) ? minimapConf.reconfigure(minimapExt(showMinimap)) : null;
@@ -558,7 +564,7 @@ const jsonLint: Extension = [
 export const isJsonName = (name: string) => /\.json$/i.test(name);
 
 const jsonFacet = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
-/** Whether the editor shows a .json file: it gets Format and Minify JSON. */
+/** Whether the editor shows JSON: it gets Format and Minify JSON. */
 export const isJson = (state: EditorState) => state.facet(jsonFacet);
 
 /**
@@ -630,7 +636,7 @@ const codeLook = EditorView.theme({
   ".cm-content.cm-content": { fontSize: "var(--fs-code)", maxWidth: "none", margin: "0", padding: "0 var(--gap-4) 0 0" },
   ".cm-line.cm-line": { paddingLeft: "var(--gap-2)" },
   ".cm-gutters": { backgroundColor: "var(--bg-editor)", border: "none", color: "var(--text-3)", fontSize: "calc(var(--fs-code) * 0.91)" },
-  ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 12px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 2px", minWidth: "3ch", cursor: "pointer", userSelect: "none" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-1)" },
   // Not under the lines' left gap: the highlight starts where the text does, as a selection does.
   ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--text-1) 4%, transparent)", backgroundClip: "content-box" },
@@ -643,17 +649,27 @@ const codeLook = EditorView.theme({
   ".cm-gutters:hover .cm-fold-open": { opacity: "1" },
   ".cm-fold-closed": { display: "inline-flex", transform: "rotate(-90deg)", color: "var(--text-1)" },
   ".cm-foldPlaceholder": { backgroundColor: "var(--hover)", border: "none", color: "var(--text-2)", padding: "0 4px", margin: "0 2px" },
-  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid var(--border)" },
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--hover)", outline: "1px solid color-mix(in srgb, var(--text-1) 45%, transparent)", outlineOffset: "-1px" },
   "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "color-mix(in srgb, var(--danger) 25%, transparent)" },
   ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "wavy underline var(--danger)", textUnderlineOffset: "3px" },
   ".cm-lint-marker": { width: "0.9em", height: "0.9em" },
   ".cm-tooltip-lint": { backgroundColor: "var(--bg-popover)", border: "1px solid var(--border)", borderRadius: "var(--radius-sm)" },
 });
 
+/**
+ * What goes with `codeFile` when it takes the place of another setup: CodeMirror keeps the old
+ * contents of compartments inside it. That's right for the indent, but not for these.
+ */
+export const languageParts = (name: string): StateEffect<unknown>[] => {
+  const known = !!fileLanguage(name);
+  return [numbersConf.reconfigure(numbersExt(known && showNumbers)), minimapConf.reconfigure(minimapExt(known && showMinimap))];
+};
+
 /** The editor setup for the code file `name` holding `text`. */
 export function codeFile(name: string, text: string): Extension {
   const language = new Compartment();
   const desc = fileLanguage(name);
+  const json = desc?.name === "JSON" && (isJsonName(name) || !!chosenLanguage(name));
   const ready = desc?.support;
   // Each language loads the first time a file uses it; until then the text is plain.
   const loader = ViewPlugin.define((view) => {
@@ -675,15 +691,20 @@ export function codeFile(name: string, text: string): Extension {
     indentPicking,
     tabKey,
     whitespaceConf.of(whitespaceExt(whitespace)),
+    bookmarks,
     numbersConf.of(numbersExt(!!desc && showNumbers)),
     changeGutter,
     guidesConf.of(guidesExt(showGuides)),
     minimapConf.of(minimapExt(!!desc && showMinimap)),
     wrapConf.of(wrapExt(wrapLines)),
     highlightActiveLine(),
+    occurrences,
     codeFolding(),
     desc ? foldGutter({ markerDOM: foldMarker }) : [],
     bracketMatching(),
+    enclosingBrackets,
+    desc && checksBrackets(desc.name) ? loneBracketMarks : [],
+    codeCompletion(desc?.name ?? null),
     closeBrackets(),
     indentOnInput(),
     // Alt+drag selects a column.
@@ -691,7 +712,7 @@ export function codeFile(name: string, text: string): Extension {
     crosshairCursor(),
     keymap.of([...closeBracketsKeymap, ...foldKeymap]),
     vscodeKeys,
-    isJsonName(name) ? [jsonLint, jsonFacet.of(true)] : [],
+    json ? [jsonLint, jsonFacet.of(true)] : [],
     language.of(ready ?? []),
     loader,
     codeLook,

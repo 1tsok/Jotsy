@@ -11,9 +11,10 @@ use crate::textfile::{self, Format, FormatInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -48,6 +49,8 @@ pub struct VaultState {
     allowed: Mutex<HashSet<PathBuf>>,
     /// Encoding and line endings of the files read so far, to save them the same way.
     formats: Mutex<HashMap<PathBuf, Format>>,
+    /// The last id given out, and the big texts being sent to the window.
+    sending: Mutex<(u64, Vec<Sending>)>,
     /// Ids of files opened from Explorer that the main window hasn't picked up yet.
     launched: Mutex<Vec<String>>,
 }
@@ -58,6 +61,7 @@ impl VaultState {
             root: Mutex::new(None),
             allowed: Mutex::new(HashSet::new()),
             formats: Mutex::new(HashMap::new()),
+            sending: Mutex::new((0, Vec::new())),
             launched: Mutex::new(Vec::new()),
         }
     }
@@ -595,15 +599,106 @@ pub fn list_tree(app: AppHandle, state: State<VaultState>) -> CmdResult<Vec<Entr
     read_tree(&r, &r).map_err(err)
 }
 
-#[tauri::command]
-pub fn read_note(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<String> {
+/// How much of a text goes to the window at once: handing it over holds the window up.
+const PIECE: usize = 2 * 1024 * 1024;
+/// Texts being sent at once; an older one left behind by a reloaded window is dropped.
+const MAX_SENDING: usize = 16;
+
+/// A big text on its way to the window in pieces.
+struct Sending {
+    id: u64,
+    text: Vec<u8>,
+}
+
+/// A file's text as bytes, which for a big file is much quicker than JSON. Before it: the file's
+/// size on disk, the text's length, and an id to ask `read_more` for the rest with, eight bytes
+/// each. Off the main thread, so the window stays alive meanwhile.
+#[tauri::command(async)]
+pub fn read_note(app: AppHandle, state: State<VaultState>, path: String) -> CmdResult<Response> {
     let r = root(&app, &state)?;
     let file = resolve(&r, &state, &path)?;
     let bytes = fs::read(&file).map_err(err)?;
+    let known = state.formats.lock().map_err(err)?.get(&file).copied();
+    let (text, format) = textfile::decode(&bytes, known)?;
     let mut formats = state.formats.lock().map_err(err)?;
-    let (text, format) = textfile::decode(&bytes, formats.get(&file).copied())?;
-    formats.insert(file, format);
-    Ok(text)
+    // Unless it was switched while the file was read.
+    if formats.get(&file).copied() == known {
+        formats.insert(file, format);
+    }
+    let text = text.into_bytes();
+    let first = &text[..text.len().min(PIECE)];
+    let mut out = Vec::with_capacity(first.len() + 24);
+    let mut sending = state.sending.lock().map_err(err)?;
+    sending.0 += 1;
+    let id = sending.0;
+    for n in [bytes.len() as u64, text.len() as u64, id] {
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+    out.extend_from_slice(first);
+    if text.len() > PIECE {
+        if sending.1.len() >= MAX_SENDING {
+            sending.1.remove(0);
+        }
+        sending.1.push(Sending { id, text });
+    }
+    Ok(Response::new(out))
+}
+
+/// The next piece of a text `read_note` began to send, from byte `at`.
+#[tauri::command(async)]
+pub fn read_more(state: State<VaultState>, id: u64, at: usize) -> CmdResult<Response> {
+    let mut sending = state.sending.lock().map_err(err)?;
+    let i = sending.1.iter().position(|s| s.id == id).ok_or("The file couldn't be read. Try again.")?;
+    let text = &sending.1[i].text;
+    let end = at.saturating_add(PIECE).min(text.len());
+    let piece = text.get(at..end).unwrap_or_default().to_vec();
+    if end == text.len() {
+        sending.1.remove(i);
+    }
+    Ok(Response::new(piece))
+}
+
+/// Text added to the end of a file, and the file's size with it.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Appended {
+    text: String,
+    size: u64,
+}
+
+/// What was added to a followed file since it was `from` bytes long and its text ended with
+/// `tail`, without reading all of it. None when that can't be told: read the whole file then.
+#[tauri::command(async)]
+pub fn read_appended(app: AppHandle, state: State<VaultState>, path: String, from: u64, tail: String) -> CmdResult<Option<Appended>> {
+    let r = root(&app, &state)?;
+    let file = resolve(&r, &state, &path)?;
+    let utf8 = state.formats.lock().map_err(err)?.get(&file).is_some_and(Format::is_utf8);
+    if utf8 { appended(&file, from, &tail).map_err(err) } else { Ok(None) }
+}
+
+fn appended(file: &Path, from: u64, tail: &str) -> std::io::Result<Option<Appended>> {
+    let mut f = fs::File::open(file)?;
+    // Up to four bytes a character, and the line breaks may be two.
+    let back = (tail.len() as u64 * 2).min(from);
+    if f.metadata()?.len() < from {
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(from - back))?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    let (before, added) = bytes.split_at((back as usize).min(bytes.len()));
+    let plain = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
+    // Written anew, or cut in the middle of a line break.
+    if before.last() == Some(&b'\r') || !plain(before).ends_with(tail) {
+        return Ok(None);
+    }
+    // A character or a line break still being written waits for the next look.
+    let whole = match std::str::from_utf8(added) {
+        Ok(s) => s,
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&added[..e.valid_up_to()]).unwrap_or_default(),
+        Err(_) => return Ok(None),
+    };
+    let whole = whole.strip_suffix('\r').unwrap_or(whole);
+    Ok(Some(Appended { text: whole.replace("\r\n", "\n").replace('\r', "\n"), size: from + whole.len() as u64 }))
 }
 
 /// A file's size and last write time (ms): checked each second for a followed log, without
@@ -1171,6 +1266,39 @@ pub fn open_default_apps() -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_only_what_was_added() {
+        let file = std::env::temp_dir().join(format!("jotsy-appended-{}.log", std::process::id()));
+        let look = |bytes: &[u8], from: u64, tail: &str| {
+            fs::write(&file, bytes).unwrap();
+            appended(&file, from, tail).unwrap().map(|a| (a.text, a.size))
+        };
+        let got = |text: &str, size| Some((text.to_string(), size));
+        assert_eq!(look(b"one\r\ntwo\r\n", 5, "one\n"), got("two\n", 10));
+        assert_eq!(look(b"one\n", 4, "one\n"), got("", 4));
+        assert_eq!(look("їжак\nїж".as_bytes(), 9, "жак\n"), got("їж", 13));
+        // Half a line break and half a letter wait.
+        assert_eq!(look(b"one\ntwo\r", 4, "one\n"), got("two", 7));
+        assert_eq!(look(b"one\n\xd1", 4, "one\n"), got("", 4));
+        // Started over, shorter, cut inside a line break, or not UTF-8.
+        assert_eq!(look(b"new\ntwo\n", 4, "one\n"), None);
+        assert_eq!(look(b"on", 4, "one\n"), None);
+        assert_eq!(look(b"one\r\ntwo", 4, "one\n"), None);
+        assert_eq!(look(b"one\n\xff\xfe two", 4, "one\n"), None);
+        fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn saves_a_file_that_is_being_read() {
+        let file = std::env::temp_dir().join(format!("jotsy-being-read-{}.txt", std::process::id()));
+        fs::write(&file, "old").unwrap();
+        let reader = fs::File::open(&file).unwrap();
+        write_whole(&file, b"new".to_vec()).unwrap();
+        drop(reader);
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn installer_offers_every_type_the_tree_shows() {

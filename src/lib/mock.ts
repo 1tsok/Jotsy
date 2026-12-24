@@ -91,6 +91,11 @@ export const mockApi = {
   attachmentUrl: (_dir: string, name: string) => images.get(name) ?? `/${name}`,
   listTree: async () => tree(""),
   readNote: async (path: string) => files.get(path) ?? "",
+  readFile: async (path: string) => ({ text: files.get(path) ?? "", size: (files.get(path) ?? "").length }),
+  readAppended: async (path: string, from: number, tail: string) => {
+    const text = files.get(path) ?? "";
+    return text.length >= from && text.slice(0, from).endsWith(tail) ? { text: text.slice(from), size: text.length } : null;
+  },
   writeNote: async (path: string, content: string) => void files.set(path, content),
   fileFormat: async (path: string): Promise<FileFormat> => formats.get(path) ?? { encoding: "UTF-8", bom: false, eol: "crlf" },
   editorConfigFiles: async (path: string) => {

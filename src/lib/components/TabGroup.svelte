@@ -122,9 +122,14 @@
     if (!scroller) return;
     // The list button takes room itself: the tabs fit once they'd fit in that room too.
     const room = scroller.clientWidth + (allTabs ? allTabs.offsetWidth + parseFloat(getComputedStyle(allTabs).marginLeft) : 0);
-    overflowing = scroller.scrollWidth > room + 1;
+    // By the slots, not scrollWidth: that counts tabs still sliding into place after one was
+    // closed or moved, and nothing measures again once they stop.
+    const first = scroller.firstElementChild as HTMLElement | null;
+    const last = scroller.lastElementChild as HTMLElement | null;
+    const width = first && last ? last.offsetLeft + last.offsetWidth - first.offsetLeft : 0;
+    overflowing = width > room + 1;
     atStart = scroller.scrollLeft <= 1;
-    atEnd = scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 1;
+    atEnd = scroller.scrollLeft + scroller.clientWidth >= width - 1;
   }
 
   $effect(() => {

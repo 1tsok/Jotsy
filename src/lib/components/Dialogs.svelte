@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Settings and About dialogs.
+  // Settings, About and What's new dialogs.
   import { X, Coffee } from "@lucide/svelte";
   import { app } from "$lib/app.svelte";
   import { api } from "$lib/api";
-  import { REPO_URL } from "$lib/updates";
+  import { REPO_URL, releaseUrl } from "$lib/updates";
   import Logo from "./Logo.svelte";
   import Settings from "./Settings.svelte";
 
@@ -16,12 +16,15 @@
   function close() {
     app.settingsOpen = false;
     app.aboutOpen = false;
+    app.whatsNew = null;
   }
+
+  const title = $derived(app.settingsOpen ? "Settings" : app.whatsNew ? "What's new" : "About");
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && close()} />
 
-{#if app.settingsOpen || app.aboutOpen}
+{#if app.settingsOpen || app.aboutOpen || app.whatsNew}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
     class="scrim"
@@ -42,17 +45,36 @@
       tabindex="-1"
     >
       <header>
-        <h2 id="dlg-title">{app.settingsOpen ? "Settings" : "About"}</h2>
+        <h2 id="dlg-title">{title}</h2>
         <button class="icon-btn" aria-label="Close" onclick={close}><X size={16} strokeWidth={1.75} /></button>
       </header>
 
       {#if app.settingsOpen}
         <Settings />
+      {:else if app.whatsNew}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="news" tabindex="0" role="region" aria-labelledby="dlg-title">
+          {#each app.whatsNew as v (v.version)}
+            <section>
+              <div class="news-version">Version {v.version}</div>
+              {#each v.groups as g}
+                <h3>{g.title}</h3>
+                <ul>
+                  {#each g.items as item}<li>{item}</li>{/each}
+                </ul>
+              {/each}
+            </section>
+          {:else}
+            <p>No notes for this version.</p>
+          {/each}
+          <button class="link" role="link" onclick={() => openLink(releaseUrl(__APP_VERSION__))}>This version on GitHub</button>
+        </div>
       {:else}
         <div class="about-body">
           <Logo height={64} />
           <div class="name">Jotsy</div>
           <div>Version {__APP_VERSION__}</div>
+          <button class="link" onclick={() => app.openWhatsNew()}>What's new</button>
           <p>A lightweight notes editor for quick, short notes.</p>
           <div>
             Contact: <button class="link" role="link" onclick={() => openLink(`mailto:${EMAIL}`)}>{EMAIL}</button>
@@ -117,6 +139,41 @@
     margin: 0;
     font-size: 16px;
     font-weight: 600;
+  }
+  .news {
+    min-height: 0;
+    margin-right: calc(-1 * var(--gap-4));
+    padding-right: var(--gap-4);
+    overflow-y: auto;
+    outline: none;
+    color: var(--text-2);
+  }
+  .news section + section {
+    margin-top: var(--gap-4);
+    padding-top: var(--gap-4);
+    border-top: 1px solid var(--border);
+  }
+  .news-version {
+    font-size: var(--fs-small);
+    color: var(--text-3);
+  }
+  .news h3 {
+    margin: var(--gap-3) 0 var(--gap-1);
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    color: var(--text-1);
+  }
+  .news ul {
+    margin: 0;
+    padding-left: var(--gap-4);
+    list-style: disc;
+  }
+  .news li {
+    margin: var(--gap-1) 0;
+    line-height: 1.5;
+  }
+  .news > .link {
+    margin-top: var(--gap-4);
   }
   .about-body {
     display: flex;

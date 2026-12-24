@@ -31,8 +31,18 @@ describe("comboOf", () => {
 
 describe("hotkeys", () => {
   it("has no combination on two commands by default", () => {
-    const keys = COMMAND_IDS.map((id) => COMMANDS[id].key).filter(Boolean);
+    // But for F2: with the cursor in code it goes to the next bookmark.
+    const keys = COMMAND_IDS.filter((id) => id !== "nextBookmark").map((id) => COMMANDS[id].key).filter(Boolean);
     expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("shares F2 between Rename and the next bookmark, by where the cursor is", () => {
+    expect(hotkeys.command("F2")).toBe("rename");
+    expect(hotkeys.command("F2", true)).toBe("nextBookmark");
+    expect(hotkeys.assign("nextBookmark", "F4")).toBeNull();
+    expect(hotkeys.command("F2", true)).toBe("rename");
+    expect(hotkeys.reset("nextBookmark")).toBeNull();
+    expect(hotkeys.assign("save", "F2")).toContain("already used");
   });
 
   it("assigns, clears and resets, storing only changes", () => {
